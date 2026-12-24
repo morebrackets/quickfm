@@ -19,7 +19,7 @@ crates/
 └── quickfm/        # Iced desktop GUI application
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design and roadmap.
+See [master-plan.md](master-plan.md) for the full PCManFM feature parity matrix, modern capabilities, and v0.1–v1.0 roadmap, and [ARCHITECTURE.md](ARCHITECTURE.md) for the high-level architecture summary.
 
 ## Getting Started
 
