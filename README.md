@@ -23,6 +23,18 @@ Built with [Iced 0.14](https://iced.rs/) (pure Rust, GPU-accelerated `wgpu` + `t
 - **Power Utilities:** Interactive Bulk Rename Studio (regex capture groups, counters, case styles, date tokens, live diff & atomic rollback), 4-tab Properties modal (`Alt+Enter` with async recursive size, Unix `rwx`/octal chmod, Open With default MIME app, and BLAKE3/SHA-256/MD5 checksum verification), DES-EMA `.desktop` & TOML custom actions, async Git branch & file status badges, Disk Usage Analyzer with treemap canvas, and 3-stage BLAKE3 Duplicate Finder.
 - **Unified Async VFS & Desktop Integration:** Native ZIP/TAR/TAR.GZ/TAR.ZST browsing, extraction & compression, browsable `trash:///`, pure-Rust `sftp://` (`~/.ssh/config` + SSH agent), Linux GVfs/FUSE bridge (`smb://`, `dav://`), `/etc/fstab` NFS/network shares and UDisks2 drive mount/unmount/eject with free-space bars, `org.freedesktop.FileManager1` D-Bus service (*"Show in Folder"*), native `xdg-desktop-portal` FileChooser backend (`--portal` for system-wide Open/Save dialogs in browsers & apps), `xdg-desktop-portal` theme sync, Wayland `xdg_activation_v1` window activation, single-instance Unix-socket IPC (`--daemon-mode`, `--new-win`, `--profile`, `--find-files`), 6 built-in + custom TOML theme packs, and optional embedded PTY terminal drawer (`--features terminal`).
 
+## Footprint & Measurements
+
+Measured on Ubuntu 26.04 LTS (`x86_64`, default release build with LTO + strip):
+
+| Metric | QuickFM |
+|---|---|
+| Compressed `.deb` download | **5.29 MiB** (`15.1 MiB` installed binary) |
+| Linked shared libraries (`ldd`) | **3** (`libc`, `libm`, `libgcc_s` — vs. 148 on GNOME Files) |
+| Headless `--portal` daemon idle RSS | **10.3 MiB** |
+| Idle GUI window RSS (`tiny-skia` / `wgpu` GPU) | **52.7 MiB** / **225 MiB** (includes Vulkan GPU driver pages) |
+| Process launch (`--version` avg) | **1.6 ms** |
+
 ## Workspace Layout
 
 ```text
