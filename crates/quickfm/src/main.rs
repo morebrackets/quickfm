@@ -58,6 +58,10 @@ struct Cli {
     /// Internal: path to write File Chooser response TOML file
     #[arg(long, value_name = "FILE", hide = true)]
     chooser_response: Option<PathBuf>,
+
+    /// Internal: capture a window screenshot PNG after initial render and exit
+    #[arg(long, value_name = "PNG", hide = true)]
+    screenshot: Option<PathBuf>,
 }
 
 fn main() -> iced::Result {
@@ -96,6 +100,7 @@ fn main() -> iced::Result {
             daemon_mode: false,
             chooser: Some((req, resp_path)),
             activation_token,
+            screenshot_out: None,
         };
         return iced::application(
             move || QuickFm::boot_with_options(launch.clone()),
@@ -111,8 +116,8 @@ fn main() -> iced::Result {
 
     let resolved_paths: Vec<PathBuf> = cli.paths.iter().map(|p| resolve_cli_target(p)).collect();
 
-    // Fast single-instance IPC forwarding (< 5 ms) unless --new-win or --daemon-mode is passed
-    if !cli.new_win && !cli.daemon_mode {
+    // Fast single-instance IPC forwarding (< 5 ms) unless --new-win, --daemon-mode, or --screenshot is passed
+    if !cli.new_win && !cli.daemon_mode && cli.screenshot.is_none() {
         let sock = ipc_socket_path(cli.profile.as_deref());
         let base_cmd = if cli.find_files {
             let root = resolved_paths
@@ -151,6 +156,7 @@ fn main() -> iced::Result {
         daemon_mode: cli.daemon_mode,
         chooser: None,
         activation_token,
+        screenshot_out: cli.screenshot,
     };
 
     let res = iced::application(

@@ -4,6 +4,15 @@ A modern, clean-room, blazing-fast Rust file manager with a refined COSMIC/Adwai
 
 Built with [Iced 0.14](https://iced.rs/) (pure Rust, GPU-accelerated `wgpu` + `tiny-skia` software fallback, native Wayland & X11) and strictly separated platform-agnostic core crates.
 
+![QuickFM Detailed List View](docs/screenshot.png)
+
+<details>
+<summary>Thumbnail Grid View (SVG, WebP & PNG previews)</summary>
+
+![QuickFM Thumbnail View](docs/screenshot-thumbnails.png)
+
+</details>
+
 ## Highlights
 
 - **Virtualized 100k+ File Viewport:** Custom `VirtualList` and `VirtualGrid` viewports with rubber-band marquee selection instantiate only visible widgets.

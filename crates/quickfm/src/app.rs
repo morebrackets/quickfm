@@ -43,7 +43,7 @@ use quickfm_linux::{
     unstick_ubuntu_dock_trash_async,
 };
 use quickfm_preview::{
-    QuickLookPreview, ThumbnailConfig, ThumbnailPool, ThumbnailSize, load_quick_look,
+    QuickLookPreview, ThumbnailConfig, ThumbnailPool, ThumbnailSize, load_quick_look, save_rgba_png,
 };
 use quickfm_search::{
     DiskNode, DuplicateGroup, FrecencyIndex, KeepStrategy, SearchHit, SearchQuery,
@@ -101,6 +101,7 @@ pub struct LaunchOptions {
     pub daemon_mode: bool,
     pub chooser: Option<(ChooserRequest, PathBuf)>,
     pub activation_token: Option<String>,
+    pub screenshot_out: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -227,6 +228,8 @@ pub enum Message {
     TerminalSubmit,
     IpcReceived(IpcCommand),
     WindowOpened(window::Id),
+    TakeScreenshot,
+    ScreenshotCaptured(window::Screenshot),
     NavigateTo(PathBuf),
     GoBack,
     GoForward,
@@ -811,6 +814,7 @@ pub struct QuickFm {
     cursor_pos: Point,
     last_click: Option<(PathBuf, Instant)>,
     pending_activation_token: Option<String>,
+    screenshot_out: Option<PathBuf>,
 }
 
 impl QuickFm {
@@ -950,7 +954,9 @@ impl QuickFm {
             closed_tabs: Vec::new(),
             places: default_places(),
             bookmarks: load_gtk_bookmarks(),
-            volumes: {
+            volumes: if std::env::var_os("QUICKFM_HIDE_HOST_VOLUMES").is_some() {
+                Vec::new()
+            } else {
                 let mut vols = list_network_and_fstab_volumes_sync();
                 vols.extend(mounted_volumes().into_iter().map(|p| VolumeDevice {
                     object_path: String::new(),
@@ -1011,6 +1017,7 @@ impl QuickFm {
             cursor_pos: Point::new(260.0, 160.0),
             last_click: None,
             pending_activation_token: launch.activation_token,
+            screenshot_out: launch.screenshot_out,
         };
 
         if let Some(init_dir) = app.active_tab().location.as_local().map(Path::to_path_buf) {
@@ -1026,7 +1033,11 @@ impl QuickFm {
             },
             Message::DesktopAppsLoaded,
         );
-        let load_vols = Task::perform(list_volumes(), Message::VolumesLoaded);
+        let load_vols = if std::env::var_os("QUICKFM_HIDE_HOST_VOLUMES").is_some() {
+            Task::none()
+        } else {
+            Task::perform(list_volumes(), Message::VolumesLoaded)
+        };
         let load_portal = if app.config.follow_system_theme {
             Task::perform(query_portal_appearance(), Message::PortalAppearanceLoaded)
         } else {
@@ -1052,6 +1063,16 @@ impl QuickFm {
         } else {
             Task::none()
         };
+        let schedule_shot = if app.screenshot_out.is_some() {
+            Task::perform(
+                async {
+                    tokio::time::sleep(Duration::from_millis(900)).await;
+                },
+                |()| Message::TakeScreenshot,
+            )
+        } else {
+            Task::none()
+        };
         (
             app,
             Task::batch([
@@ -1061,6 +1082,7 @@ impl QuickFm {
                 load_portal,
                 focus_chooser,
                 activate_startup,
+                schedule_shot,
             ]),
         )
     }
@@ -1322,7 +1344,7 @@ impl QuickFm {
         let watch = Subscription::run(watch_event_stream).map(Message::WatchStreamEvent);
 
         let mut subs = vec![events, jobs, watch];
-        if self.chooser.is_none() {
+        if self.chooser.is_none() && self.screenshot_out.is_none() {
             let fm1 = Subscription::run(file_manager1_stream).map(Message::FileManager1Event);
             let sock = ipc_socket_path(self.profile.as_deref());
             let ipc = Subscription::run_with(sock, ipc_event_stream).map(Message::IpcReceived);
@@ -2401,6 +2423,18 @@ impl QuickFm {
                     return activate_window_by_id(id, token);
                 }
                 Task::none()
+            }
+
+            Message::TakeScreenshot => window::oldest().then(|id| {
+                id.map(|win_id| window::screenshot(win_id).map(Message::ScreenshotCaptured))
+                    .unwrap_or_else(Task::none)
+            }),
+
+            Message::ScreenshotCaptured(shot) => {
+                if let Some(out_path) = self.screenshot_out.take() {
+                    let _ = save_rgba_png(&out_path, shot.size.width, shot.size.height, &shot.rgba);
+                }
+                iced::exit()
             }
 
             Message::IpcReceived(cmd) => self.handle_ipc_command(cmd, None),

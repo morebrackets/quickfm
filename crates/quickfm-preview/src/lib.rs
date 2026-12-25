@@ -7,5 +7,5 @@ pub use quicklook::{
 };
 pub use thumbnail::{
     PreviewError, ThumbnailConfig, ThumbnailPool, ThumbnailResult, ThumbnailSize,
-    generate_thumbnail_sync, xdg_thumbnail_cache_path, xdg_thumbnail_filename,
+    generate_thumbnail_sync, save_rgba_png, xdg_thumbnail_cache_path, xdg_thumbnail_filename,
 };

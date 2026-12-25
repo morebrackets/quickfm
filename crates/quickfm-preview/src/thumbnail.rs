@@ -333,6 +333,22 @@ pub fn generate_thumbnail_sync(
     })
 }
 
+/// Encodes raw sRGB RGBA8 pixels into a PNG file (used by headless/automated window capture).
+pub fn save_rgba_png(
+    path: &Path,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), PreviewError> {
+    let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())
+        .ok_or_else(|| PreviewError::Svg("Invalid RGBA buffer dimensions".into()))?;
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    img.save_with_format(path, ImageFormat::Png)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
