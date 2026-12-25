@@ -83,6 +83,9 @@ cat > "$ENV_DIR/60-quickfm-portal.conf" <<'EOF'
 GTK_USE_PORTAL=1
 QT_QPA_PLATFORMTHEME=xdgdesktopportal
 EOF
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user set-environment GTK_USE_PORTAL=1 QT_QPA_PLATFORMTHEME=xdgdesktopportal || true
+fi
 
 echo "Installed QuickFM to $BIN_DIR/quickfm"
 echo "Default inode/directory handler: $(xdg-mime query default inode/directory)"
@@ -94,3 +97,6 @@ if [[ ! -f /usr/share/xdg-desktop-portal/portals/quickfm.portal ]]; then
     echo "Final 1-line step to activate QuickFM as the system-wide Open/Save File Chooser:"
     echo "  sudo \"$REPO_ROOT/scripts/install.sh\" --portal-system && systemctl --user restart xdg-desktop-portal"
 fi
+echo ""
+echo "Note: Log out and back in once (or launch .deb Chrome/Brave with GTK_USE_PORTAL=1)"
+echo "so GTK/Qt and non-sandboxed Chromium apps pick up QuickFM for Open/Save dialogs."
