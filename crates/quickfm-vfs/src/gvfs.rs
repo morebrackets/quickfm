@@ -140,7 +140,7 @@ fn resolve_or_mount(loc: &Location) -> Result<PathBuf, VfsError> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
