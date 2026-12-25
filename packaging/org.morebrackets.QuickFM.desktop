@@ -9,7 +9,7 @@ Terminal=false
 Categories=System;FileTools;FileManager;
 Keywords=file;manager;explorer;folder;directory;files;
 MimeType=inode/directory;
-StartupNotify=true
+StartupNotify=false
 StartupWMClass=org.morebrackets.QuickFM
 Actions=new-window;find-files;
 
