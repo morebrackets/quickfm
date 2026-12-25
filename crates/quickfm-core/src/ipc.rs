@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IpcCommand {
     OpenPaths(Vec<PathBuf>),
+    ShowItems(Vec<PathBuf>),
+    ShowItemProperties(Vec<PathBuf>),
     FindFiles(PathBuf),
     FocusWindow,
     WithToken {
@@ -162,6 +164,43 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(received, cmd);
+
+        let show_items = IpcCommand::WithToken {
+            token: "tok-123".into(),
+            command: Box::new(IpcCommand::ShowItems(vec![PathBuf::from(
+                "/tmp/example.txt",
+            )])),
+        };
+        let sock_client = sock.clone();
+        let show_items_clone = show_items.clone();
+        assert!(
+            tokio::task::spawn_blocking(move || {
+                try_send_ipc_command(&sock_client, &show_items_clone)
+            })
+            .await
+            .unwrap()
+        );
+        let received = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received, show_items);
+
+        let show_props = IpcCommand::ShowItemProperties(vec![PathBuf::from("/tmp/example.txt")]);
+        let sock_client = sock.clone();
+        let show_props_clone = show_props.clone();
+        assert!(
+            tokio::task::spawn_blocking(move || {
+                try_send_ipc_command(&sock_client, &show_props_clone)
+            })
+            .await
+            .unwrap()
+        );
+        let received = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received, show_props);
 
         handle.abort();
         let _ = std::fs::remove_file(&sock);

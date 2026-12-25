@@ -18,7 +18,9 @@ use app::{LaunchOptions, QuickFm};
 use clap::Parser;
 use iced::{Size, window};
 use quickfm_core::{IpcCommand, ipc_socket_path, state_dir, try_send_ipc_command};
-use quickfm_linux::{load_chooser_request, run_file_chooser_portal_daemon};
+use quickfm_linux::{
+    load_chooser_request, run_file_chooser_portal_daemon, run_file_manager1_daemon,
+};
 use quickfm_vfs::Location;
 use std::io::Write;
 use std::path::PathBuf;
@@ -35,7 +37,7 @@ struct Cli {
     #[arg(long)]
     new_win: bool,
 
-    /// Run in daemon mode (keeps IPC & FileManager1 listener active)
+    /// Run headless org.freedesktop.FileManager1 D-Bus daemon (zero GUI overhead when idle)
     #[arg(long)]
     daemon_mode: bool,
 
@@ -46,6 +48,14 @@ struct Cli {
     /// Open directly into the Find Files dialog
     #[arg(long)]
     find_files: bool,
+
+    /// Open the parent folder of PATH and select the target item(s)
+    #[arg(long)]
+    select: bool,
+
+    /// Open the Properties dialog for PATH
+    #[arg(long)]
+    properties: bool,
 
     /// Run headless XDG FileChooser portal backend (`org.freedesktop.impl.portal.desktop.quickfm`)
     #[arg(long)]
@@ -93,6 +103,20 @@ fn main() -> iced::Result {
         return Ok(());
     }
 
+    // Headless org.freedesktop.FileManager1 D-Bus daemon (zero GUI overhead when idle)
+    if cli.daemon_mode {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("quickfm"));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("create filemanager1 daemon tokio runtime");
+        if let Err(err) = rt.block_on(run_file_manager1_daemon(exe, cli.profile)) {
+            eprintln!("quickfm daemon error: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     install_launch_diagnostics(cli.profile.as_deref());
     let activation_token = wayland_activation::env_activation_token();
 
@@ -109,7 +133,8 @@ fn main() -> iced::Result {
             initial_paths: vec![req.initial_directory()],
             profile: cli.profile,
             open_find_files: false,
-            daemon_mode: false,
+            select_items: false,
+            open_properties: false,
             chooser: Some((req, resp_path)),
             activation_token,
             screenshot_out: None,
@@ -128,8 +153,8 @@ fn main() -> iced::Result {
 
     let resolved_paths: Vec<PathBuf> = cli.paths.iter().map(|p| resolve_cli_target(p)).collect();
 
-    // Fast single-instance IPC forwarding (< 5 ms) unless --new-win, --daemon-mode, or --screenshot is passed
-    if !cli.new_win && !cli.daemon_mode && cli.screenshot.is_none() {
+    // Fast single-instance IPC forwarding (< 5 ms) unless --new-win or --screenshot is passed
+    if !cli.new_win && cli.screenshot.is_none() {
         let sock = ipc_socket_path(cli.profile.as_deref());
         let base_cmd = if cli.find_files {
             let root = resolved_paths
@@ -138,6 +163,10 @@ fn main() -> iced::Result {
                 .or_else(|| std::env::current_dir().ok())
                 .unwrap_or_else(|| PathBuf::from("/"));
             IpcCommand::FindFiles(root)
+        } else if cli.properties && !resolved_paths.is_empty() {
+            IpcCommand::ShowItemProperties(resolved_paths.clone())
+        } else if cli.select && !resolved_paths.is_empty() {
+            IpcCommand::ShowItems(resolved_paths.clone())
         } else if !resolved_paths.is_empty() {
             IpcCommand::OpenPaths(resolved_paths.clone())
         } else {
@@ -165,7 +194,8 @@ fn main() -> iced::Result {
         initial_paths: resolved_paths,
         profile: cli.profile,
         open_find_files: cli.find_files,
-        daemon_mode: cli.daemon_mode,
+        select_items: cli.select,
+        open_properties: cli.properties,
         chooser: None,
         activation_token,
         screenshot_out: cli.screenshot,

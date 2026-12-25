@@ -1,12 +1,22 @@
-use quickfm_core::file_uri_to_path;
+use quickfm_core::{IpcCommand, file_uri_to_path, ipc_socket_path, try_send_ipc_command};
+use std::ffi::OsString;
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileManager1Request {
-    ShowFolders { paths: Vec<PathBuf> },
-    ShowItems { paths: Vec<PathBuf> },
-    ShowItemProperties { paths: Vec<PathBuf> },
+    ShowFolders {
+        paths: Vec<PathBuf>,
+        startup_id: Option<String>,
+    },
+    ShowItems {
+        paths: Vec<PathBuf>,
+        startup_id: Option<String>,
+    },
+    ShowItemProperties {
+        paths: Vec<PathBuf>,
+        startup_id: Option<String>,
+    },
 }
 
 pub fn decode_uri_list(uris: &[String]) -> Vec<PathBuf> {
@@ -15,35 +25,148 @@ pub fn decode_uri_list(uris: &[String]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Runs the `org.freedesktop.FileManager1` D-Bus service on the user session bus,
-/// forwarding incoming browser/IDE *"Show in Folder"* requests over `tx`.
+fn normalize_startup_id(raw: String) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn wrap_with_token(cmd: IpcCommand, startup_id: &Option<String>) -> IpcCommand {
+    match startup_id {
+        Some(token) => IpcCommand::WithToken {
+            token: token.clone(),
+            command: Box::new(cmd),
+        },
+        None => cmd,
+    }
+}
+
+/// Converts a `FileManager1Request` into an `IpcCommand` suitable for forwarding
+/// to an already-running QuickFM GUI window.
+pub fn build_fm1_ipc_command(req: &FileManager1Request) -> Option<IpcCommand> {
+    match req {
+        FileManager1Request::ShowFolders { paths, startup_id } => {
+            let base = if paths.is_empty() {
+                IpcCommand::FocusWindow
+            } else {
+                IpcCommand::OpenPaths(paths.clone())
+            };
+            Some(wrap_with_token(base, startup_id))
+        }
+        FileManager1Request::ShowItems { paths, startup_id } => {
+            if paths.is_empty() {
+                return None;
+            }
+            Some(wrap_with_token(
+                IpcCommand::ShowItems(paths.clone()),
+                startup_id,
+            ))
+        }
+        FileManager1Request::ShowItemProperties { paths, startup_id } => {
+            if paths.is_empty() {
+                return None;
+            }
+            Some(wrap_with_token(
+                IpcCommand::ShowItemProperties(paths.clone()),
+                startup_id,
+            ))
+        }
+    }
+}
+
+/// Builds CLI arguments (and optional Wayland activation token) for cold-spawning
+/// a QuickFM GUI window in response to a `FileManager1Request`.
+pub fn build_fm1_spawn_args(
+    req: &FileManager1Request,
+    profile: Option<&str>,
+) -> Option<(Vec<OsString>, Option<String>)> {
+    let mut args = Vec::new();
+    if let Some(p) = profile.filter(|p| !p.trim().is_empty()) {
+        args.push(OsString::from("--profile"));
+        args.push(OsString::from(p));
+    }
+
+    match req {
+        FileManager1Request::ShowFolders { paths, startup_id } => {
+            if !paths.is_empty() {
+                args.push(OsString::from("--"));
+                args.extend(paths.iter().map(|p| p.as_os_str().to_os_string()));
+            }
+            Some((args, startup_id.clone()))
+        }
+        FileManager1Request::ShowItems { paths, startup_id } => {
+            if paths.is_empty() {
+                return None;
+            }
+            args.push(OsString::from("--select"));
+            args.push(OsString::from("--"));
+            args.extend(paths.iter().map(|p| p.as_os_str().to_os_string()));
+            Some((args, startup_id.clone()))
+        }
+        FileManager1Request::ShowItemProperties { paths, startup_id } => {
+            if paths.is_empty() {
+                return None;
+            }
+            args.push(OsString::from("--properties"));
+            args.push(OsString::from("--"));
+            args.extend(paths.iter().map(|p| p.as_os_str().to_os_string()));
+            Some((args, startup_id.clone()))
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct FileManager1Service {
+    tx: mpsc::UnboundedSender<FileManager1Request>,
+}
+
+#[cfg(target_os = "linux")]
+#[zbus::interface(name = "org.freedesktop.FileManager1")]
+impl FileManager1Service {
+    async fn show_folders(&self, uris: Vec<String>, startup_id: String) {
+        let paths = decode_uri_list(&uris);
+        let _ = self.tx.send(FileManager1Request::ShowFolders {
+            paths,
+            startup_id: normalize_startup_id(startup_id),
+        });
+    }
+
+    async fn show_items(&self, uris: Vec<String>, startup_id: String) {
+        let paths = decode_uri_list(&uris);
+        let _ = self.tx.send(FileManager1Request::ShowItems {
+            paths,
+            startup_id: normalize_startup_id(startup_id),
+        });
+    }
+
+    async fn show_item_properties(&self, uris: Vec<String>, startup_id: String) {
+        let paths = decode_uri_list(&uris);
+        let _ = self.tx.send(FileManager1Request::ShowItemProperties {
+            paths,
+            startup_id: normalize_startup_id(startup_id),
+        });
+    }
+
+    #[zbus(property)]
+    async fn open_windows_with_locations(&self) -> std::collections::HashMap<String, Vec<String>> {
+        std::collections::HashMap::new()
+    }
+
+    #[zbus(property)]
+    async fn open_locations(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Runs the `org.freedesktop.FileManager1` D-Bus service inside a live GUI window,
+/// forwarding incoming *"Show in Folder"* requests over `tx`.
+///
+/// Requests the well-known name without `REPLACE_EXISTING` so a running headless
+/// `quickfm --daemon-mode` service (or another desktop file manager) retains ownership.
 #[cfg(target_os = "linux")]
 pub async fn serve_file_manager1(
     tx: mpsc::UnboundedSender<FileManager1Request>,
 ) -> Result<zbus::Connection, String> {
-    struct FileManager1Service {
-        tx: mpsc::UnboundedSender<FileManager1Request>,
-    }
-
-    #[zbus::interface(name = "org.freedesktop.FileManager1")]
-    impl FileManager1Service {
-        async fn show_folders(&self, uris: Vec<String>, _startup_id: String) {
-            let paths = decode_uri_list(&uris);
-            let _ = self.tx.send(FileManager1Request::ShowFolders { paths });
-        }
-
-        async fn show_items(&self, uris: Vec<String>, _startup_id: String) {
-            let paths = decode_uri_list(&uris);
-            let _ = self.tx.send(FileManager1Request::ShowItems { paths });
-        }
-
-        async fn show_item_properties(&self, uris: Vec<String>, _startup_id: String) {
-            let paths = decode_uri_list(&uris);
-            let _ = self
-                .tx
-                .send(FileManager1Request::ShowItemProperties { paths });
-        }
-    }
+    use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
     let svc = FileManager1Service { tx };
     let conn = zbus::connection::Builder::session()
@@ -52,14 +175,105 @@ pub async fn serve_file_manager1(
         .await
         .map_err(|e| e.to_string())?;
 
-    // Request well-known name without replacing another already-running manager if unwanted
-    let _ = conn.request_name("org.freedesktop.FileManager1").await;
-    Ok(conn)
+    let flags = RequestNameFlags::ALLOW_REPLACEMENT | RequestNameFlags::DO_NOT_QUEUE;
+    let reply = conn
+        .request_name_with_flags("org.freedesktop.FileManager1", flags)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    match reply {
+        RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner => Ok(conn),
+        RequestNameReply::Exists | RequestNameReply::InQueue => {
+            Err("org.freedesktop.FileManager1 is already owned".into())
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
 pub async fn serve_file_manager1(
     _tx: mpsc::UnboundedSender<FileManager1Request>,
+) -> Result<(), String> {
+    Err("org.freedesktop.FileManager1 is Linux-only".into())
+}
+
+/// Runs the headless `org.freedesktop.FileManager1` D-Bus daemon (zero GUI overhead
+/// when idle, matching `nautilus --gapplication-service`).
+///
+/// Desktop shells such as Ubuntu GNOME (`ubuntu-dock` and `ding`) auto-activate
+/// `org.freedesktop.FileManager1` on login and screen unlock to probe its properties;
+/// running headlessly prevents a QuickFM window from opening until an application
+/// actually invokes `ShowFolders`, `ShowItems`, or `ShowItemProperties`.
+#[cfg(target_os = "linux")]
+pub async fn run_file_manager1_daemon(
+    quickfm_bin: PathBuf,
+    profile: Option<String>,
+) -> Result<(), String> {
+    use std::process::Stdio;
+    use zbus::fdo::{RequestNameFlags, RequestNameReply};
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<FileManager1Request>();
+    let svc = FileManager1Service { tx };
+    let conn = zbus::connection::Builder::session()
+        .serve_at("/org/freedesktop/FileManager1", svc)
+        .build()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // Claim ownership without ALLOW_REPLACEMENT so GUI windows opening later do not steal
+    // the bus name from the persistent daemon, and duplicate daemons exit cleanly.
+    let flags = RequestNameFlags::REPLACE_EXISTING | RequestNameFlags::DO_NOT_QUEUE;
+    match conn
+        .request_name_with_flags("org.freedesktop.FileManager1", flags)
+        .await
+    {
+        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {}
+        Ok(RequestNameReply::Exists | RequestNameReply::InQueue) | Err(zbus::Error::NameTaken) => {
+            return Ok(());
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+
+    while let Some(req) = rx.recv().await {
+        if let Some(ipc_cmd) = build_fm1_ipc_command(&req) {
+            let sock = ipc_socket_path(profile.as_deref());
+            let forwarded =
+                tokio::task::spawn_blocking(move || try_send_ipc_command(&sock, &ipc_cmd))
+                    .await
+                    .unwrap_or(false);
+            if forwarded {
+                continue;
+            }
+        }
+
+        let Some((args, startup_id)) = build_fm1_spawn_args(&req, profile.as_deref()) else {
+            continue;
+        };
+
+        let mut cmd = tokio::process::Command::new(&quickfm_bin);
+        cmd.args(&args).stdin(Stdio::null());
+        if let Some(token) = startup_id {
+            cmd.env("XDG_ACTIVATION_TOKEN", &token)
+                .env("DESKTOP_STARTUP_ID", &token);
+        } else {
+            cmd.env_remove("XDG_ACTIVATION_TOKEN")
+                .env_remove("DESKTOP_STARTUP_ID");
+        }
+
+        if let Ok(mut child) = cmd.spawn() {
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+        }
+    }
+
+    drop(conn);
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn run_file_manager1_daemon(
+    _quickfm_bin: PathBuf,
+    _profile: Option<String>,
 ) -> Result<(), String> {
     Err("org.freedesktop.FileManager1 is Linux-only".into())
 }
@@ -227,5 +441,106 @@ mod tests {
             std::path::Path::new("/home/alex/Documents"),
             sample
         ));
+    }
+
+    #[test]
+    fn builds_ipc_commands_and_spawn_args_for_file_manager1_requests() {
+        let show_folders = FileManager1Request::ShowFolders {
+            paths: vec![PathBuf::from("/tmp/Downloads"), PathBuf::from("trash:///")],
+            startup_id: Some("tok-folder".into()),
+        };
+        assert_eq!(
+            build_fm1_ipc_command(&show_folders),
+            Some(IpcCommand::WithToken {
+                token: "tok-folder".into(),
+                command: Box::new(IpcCommand::OpenPaths(vec![
+                    PathBuf::from("/tmp/Downloads"),
+                    PathBuf::from("trash:///"),
+                ])),
+            })
+        );
+        assert_eq!(
+            build_fm1_spawn_args(&show_folders, Some("work")),
+            Some((
+                vec![
+                    OsString::from("--profile"),
+                    OsString::from("work"),
+                    OsString::from("--"),
+                    OsString::from("/tmp/Downloads"),
+                    OsString::from("trash:///"),
+                ],
+                Some("tok-folder".into()),
+            ))
+        );
+
+        let show_items = FileManager1Request::ShowItems {
+            paths: vec![PathBuf::from("/tmp/-weird-name.txt")],
+            startup_id: None,
+        };
+        assert_eq!(
+            build_fm1_ipc_command(&show_items),
+            Some(IpcCommand::ShowItems(vec![PathBuf::from(
+                "/tmp/-weird-name.txt"
+            )]))
+        );
+        assert_eq!(
+            build_fm1_spawn_args(&show_items, None),
+            Some((
+                vec![
+                    OsString::from("--select"),
+                    OsString::from("--"),
+                    OsString::from("/tmp/-weird-name.txt"),
+                ],
+                None,
+            ))
+        );
+
+        let show_props = FileManager1Request::ShowItemProperties {
+            paths: vec![PathBuf::from("/tmp/report.pdf")],
+            startup_id: Some("tok-props".into()),
+        };
+        assert_eq!(
+            build_fm1_ipc_command(&show_props),
+            Some(IpcCommand::WithToken {
+                token: "tok-props".into(),
+                command: Box::new(IpcCommand::ShowItemProperties(vec![PathBuf::from(
+                    "/tmp/report.pdf"
+                )])),
+            })
+        );
+        assert_eq!(
+            build_fm1_spawn_args(&show_props, None),
+            Some((
+                vec![
+                    OsString::from("--properties"),
+                    OsString::from("--"),
+                    OsString::from("/tmp/report.pdf"),
+                ],
+                Some("tok-props".into()),
+            ))
+        );
+
+        assert_eq!(
+            build_fm1_ipc_command(&FileManager1Request::ShowItems {
+                paths: Vec::new(),
+                startup_id: None,
+            }),
+            None
+        );
+        assert_eq!(
+            build_fm1_spawn_args(
+                &FileManager1Request::ShowItemProperties {
+                    paths: Vec::new(),
+                    startup_id: None,
+                },
+                None
+            ),
+            None
+        );
+        assert_eq!(normalize_startup_id("   ".into()), None);
+        assert_eq!(
+            normalize_startup_id(" token-1 ".into()),
+            Some("token-1".into())
+        );
     }
 }

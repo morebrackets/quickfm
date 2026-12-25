@@ -16,7 +16,13 @@ Quick Look, Bulk Rename Studio, Disk Usage Analyzer, Duplicate Finder, and a uni
 Open a new window instead of forwarding paths to an existing QuickFM instance via IPC.
 .TP
 .BR \-\-daemon\-mode
-Run with the single-instance Unix-socket IPC and \fIorg.freedesktop.FileManager1\fR D-Bus service active.
+Run as a headless \fIorg.freedesktop.FileManager1\fR D-Bus background service (no window opens until a ShowFolders/ShowItems/ShowItemProperties request arrives).
+.TP
+.BR \-\-select
+Open the parent folder of \fIPATH\fR and select the target item(s).
+.TP
+.BR \-\-properties
+Open the Properties dialog for \fIPATH\fR.
 .TP
 .BR \-\-profile =\fINAME\fR
 Load isolated configuration, session, frecency, and IPC socket state for profile \fINAME\fR.

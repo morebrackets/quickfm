@@ -21,7 +21,8 @@ pub use bookmarks::{
     rename_bookmark, save_gtk_bookmarks, save_gtk_bookmarks_to, toggle_bookmark,
 };
 pub use dbus_fm1::{
-    FileManager1Request, decode_uri_list, is_ubuntu_dock_mount_path, serve_file_manager1,
+    FileManager1Request, build_fm1_ipc_command, build_fm1_spawn_args, decode_uri_list,
+    is_ubuntu_dock_mount_path, run_file_manager1_daemon, serve_file_manager1,
     unstick_ubuntu_dock_mounts_async, unstick_ubuntu_dock_trash_async,
 };
 pub use icons::{IconResolver, ResolvedIcon, detect_icon_theme};

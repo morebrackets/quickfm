@@ -98,7 +98,8 @@ pub struct LaunchOptions {
     pub initial_paths: Vec<PathBuf>,
     pub profile: Option<String>,
     pub open_find_files: bool,
-    pub daemon_mode: bool,
+    pub select_items: bool,
+    pub open_properties: bool,
     pub chooser: Option<(ChooserRequest, PathBuf)>,
     pub activation_token: Option<String>,
     pub screenshot_out: Option<PathBuf>,
@@ -759,7 +760,6 @@ impl Pane {
 
 pub struct QuickFm {
     pub profile: Option<String>,
-    pub daemon_mode: bool,
     pub chooser: Option<ChooserSession>,
     pub config: AppConfig,
     pub folder_prefs: FolderPreferencesStore,
@@ -851,57 +851,99 @@ impl QuickFm {
         });
         let is_chooser = chooser.is_some();
 
-        let cli_locations: Vec<Location> = launch
-            .initial_paths
-            .into_iter()
-            .filter_map(|raw| {
-                let loc = Location::parse(&raw.to_string_lossy());
-                match loc {
-                    Location::Local(p) if p.is_dir() => Some(Location::Local(p)),
-                    Location::Local(p) => p
-                        .parent()
-                        .filter(|par| par.is_dir())
-                        .map(|par| Location::Local(par.to_path_buf())),
-                    virtual_loc => Some(virtual_loc),
+        let mut initial_properties_targets: Vec<PathBuf> = Vec::new();
+        if (launch.select_items || launch.open_properties) && !launch.initial_paths.is_empty() {
+            let local_targets: Vec<PathBuf> = launch
+                .initial_paths
+                .into_iter()
+                .filter_map(|raw| match Location::parse(&raw.to_string_lossy()) {
+                    Location::Local(p) => Some(p),
+                    _ => None,
+                })
+                .collect();
+            if let Some(first) = local_targets.first() {
+                let open_dir = first
+                    .parent()
+                    .filter(|par| par.is_dir())
+                    .map(Path::to_path_buf)
+                    .or_else(|| first.is_dir().then(|| first.clone()));
+                if let Some(dir) = open_dir {
+                    let mut tab =
+                        Tab::new_location(next_tab_id, Location::Local(dir.clone()), false);
+                    next_tab_id += 1;
+                    let same_parent: Vec<PathBuf> = local_targets
+                        .iter()
+                        .filter(|p| p.parent() == Some(dir.as_path()))
+                        .cloned()
+                        .collect();
+                    select_paths_in(&mut tab.selection, &same_parent);
+                    primary_tabs.push(tab);
                 }
-            })
-            .collect();
+                if launch.open_properties {
+                    initial_properties_targets = local_targets;
+                }
+            }
+        } else {
+            let cli_targets: Vec<(Location, Option<PathBuf>)> = launch
+                .initial_paths
+                .into_iter()
+                .filter_map(|raw| {
+                    let loc = Location::parse(&raw.to_string_lossy());
+                    match loc {
+                        Location::Local(p) if p.is_dir() => Some((Location::Local(p), None)),
+                        Location::Local(p) => {
+                            let parent =
+                                p.parent().filter(|par| par.is_dir()).map(Path::to_path_buf);
+                            parent.map(|par| (Location::Local(par), Some(p)))
+                        }
+                        virtual_loc => Some((virtual_loc, None)),
+                    }
+                })
+                .collect();
 
-        if !cli_locations.is_empty() {
-            if cli_locations.iter().any(|l| matches!(l, Location::Trash)) {
-                unstick_ubuntu_dock_trash_async();
-            }
-            if cli_locations
-                .iter()
-                .any(|l| matches!(l, Location::Local(p) if is_ubuntu_dock_mount_path(p)))
-            {
-                unstick_ubuntu_dock_mounts_async();
-            }
-            for loc in cli_locations {
-                primary_tabs.push(Tab::new_location(next_tab_id, loc, false));
-                next_tab_id += 1;
-            }
-        } else if !is_chooser && config.restore_session {
-            for t in &session.tabs {
-                if t.path.is_dir() {
-                    primary_tabs.push(Tab::new(next_tab_id, t.path.clone(), t.pinned));
+            if !cli_targets.is_empty() {
+                if cli_targets
+                    .iter()
+                    .any(|(l, _)| matches!(l, Location::Trash))
+                {
+                    unstick_ubuntu_dock_trash_async();
+                }
+                if cli_targets
+                    .iter()
+                    .any(|(l, _)| matches!(l, Location::Local(p) if is_ubuntu_dock_mount_path(p)))
+                {
+                    unstick_ubuntu_dock_mounts_async();
+                }
+                for (loc, preselect) in cli_targets {
+                    let mut tab = Tab::new_location(next_tab_id, loc, false);
+                    if let Some(item) = preselect {
+                        tab.selection.click(item);
+                    }
+                    primary_tabs.push(tab);
                     next_tab_id += 1;
                 }
-            }
-            if !primary_tabs.is_empty() {
-                primary_active = session.active_tab.min(primary_tabs.len() - 1);
-            }
-            for t in &session.secondary_tabs {
-                if t.path.is_dir() {
-                    secondary_tabs.push(Tab::new(next_tab_id, t.path.clone(), t.pinned));
-                    next_tab_id += 1;
+            } else if !is_chooser && config.restore_session {
+                for t in &session.tabs {
+                    if t.path.is_dir() {
+                        primary_tabs.push(Tab::new(next_tab_id, t.path.clone(), t.pinned));
+                        next_tab_id += 1;
+                    }
                 }
+                if !primary_tabs.is_empty() {
+                    primary_active = session.active_tab.min(primary_tabs.len() - 1);
+                }
+                for t in &session.secondary_tabs {
+                    if t.path.is_dir() {
+                        secondary_tabs.push(Tab::new(next_tab_id, t.path.clone(), t.pinned));
+                        next_tab_id += 1;
+                    }
+                }
+                if !secondary_tabs.is_empty() {
+                    secondary_active = session.secondary_active_tab.min(secondary_tabs.len() - 1);
+                }
+                dual_pane = session.dual_pane;
+                split_orientation = session.split_orientation;
             }
-            if !secondary_tabs.is_empty() {
-                secondary_active = session.secondary_active_tab.min(secondary_tabs.len() - 1);
-            }
-            dual_pane = session.dual_pane;
-            split_orientation = session.split_orientation;
         }
 
         let home = fallback_home_dir();
@@ -929,7 +971,6 @@ impl QuickFm {
 
         let mut app = Self {
             profile: profile.clone(),
-            daemon_mode: launch.daemon_mode,
             chooser,
             config,
             folder_prefs,
@@ -991,9 +1032,7 @@ impl QuickFm {
             sort,
             dark_mode,
             vim: VimState::new(),
-            status_notice: launch
-                .daemon_mode
-                .then(|| "Daemon mode active (IPC + FileManager1 ready)".to_string()),
+            status_notice: None,
             clipboard: None,
             inline_rename: None,
             context_menu: None,
@@ -1073,6 +1112,11 @@ impl QuickFm {
         } else {
             Task::none()
         };
+        let open_props = if !initial_properties_targets.is_empty() {
+            app.open_properties_for_targets(initial_properties_targets)
+        } else {
+            Task::none()
+        };
         (
             app,
             Task::batch([
@@ -1083,6 +1127,7 @@ impl QuickFm {
                 focus_chooser,
                 activate_startup,
                 schedule_shot,
+                open_props,
             ]),
         )
     }
@@ -1092,10 +1137,9 @@ impl QuickFm {
             return format!("{} — QuickFM", c.request.title);
         }
         let tab = self.active_tab();
-        let daemon = if self.daemon_mode { " (Daemon)" } else { "" };
         match &self.profile {
-            Some(p) => format!("{} — QuickFM [{p}]{daemon}", tab.title()),
-            None => format!("{} — QuickFM{daemon}", tab.title()),
+            Some(p) => format!("{} — QuickFM [{p}]", tab.title()),
+            None => format!("{} — QuickFM", tab.title()),
         }
     }
 
@@ -1779,57 +1823,12 @@ impl QuickFm {
             },
 
             Message::OpenPropertiesModal => {
-                self.context_menu = None;
                 let ordered = self.active_tab().visible_paths();
                 let mut targets = self.active_tab().selection.effective_targets(&ordered);
                 if targets.is_empty() {
                     targets.push(self.active_tab().current_dir().to_path_buf());
                 }
-                let first = targets[0].clone();
-                let entry_ref = self.active_tab().entries.iter().find(|e| e.path == first);
-                let is_dir = entry_ref
-                    .map(|e| e.is_directory())
-                    .unwrap_or_else(|| first.is_dir());
-                let mime_type = entry_ref
-                    .map(|e| self.assets.guess_mime(e))
-                    .unwrap_or_else(|| {
-                        if is_dir {
-                            "inode/directory".to_string()
-                        } else {
-                            "application/octet-stream".to_string()
-                        }
-                    });
-                let symlink_target = entry_ref
-                    .and_then(|e| e.symlink_target.clone())
-                    .or_else(|| std::fs::read_link(&first).ok());
-                let mode = entry_ref.and_then(|e| e.mode).unwrap_or(0o644);
-                let default_app_id = default_app_for_mime(&mime_type);
-                let cancel = Arc::new(AtomicBool::new(false));
-                let targets_for_stats = targets.clone();
-                let cancel_clone = Arc::clone(&cancel);
-
-                self.modal = Some(ActiveModal::Properties(PropertiesModalState {
-                    targets,
-                    active_tab: PropertiesTab::General,
-                    mime_type,
-                    symlink_target,
-                    is_dir,
-                    stats: None,
-                    stats_loading: true,
-                    stats_cancel: cancel,
-                    mode,
-                    octal_input: format!("{:04o}", mode & 0o7777),
-                    recursive_chmod: false,
-                    default_app_id,
-                    checksums: None,
-                    checksums_loading: false,
-                    verify_hash_input: String::new(),
-                }));
-
-                Task::perform(
-                    compute_recursive_stats(targets_for_stats, cancel_clone),
-                    Message::PropertiesStatsLoaded,
-                )
+                self.open_properties_for_targets(targets)
             }
 
             Message::PropertiesSelectTab(tab) => {
@@ -2212,53 +2211,18 @@ impl QuickFm {
             }
 
             Message::FileManager1Event(req) => match req {
-                FileManager1Request::ShowFolders { paths } => {
-                    let mut tasks = Vec::new();
-                    for raw in paths {
-                        let loc = Location::parse(&raw.to_string_lossy());
-                        match loc {
-                            Location::Local(p) if p.is_dir() => {
-                                if is_ubuntu_dock_mount_path(&p) {
-                                    unstick_ubuntu_dock_mounts_async();
-                                }
-                                tasks.push(self.open_tab_in_pane(self.active_pane, p));
-                            }
-                            Location::Local(_) => {}
-                            virtual_loc => {
-                                if matches!(virtual_loc, Location::Trash) {
-                                    unstick_ubuntu_dock_trash_async();
-                                }
-                                tasks.push(
-                                    self.open_location_tab_in_pane(self.active_pane, virtual_loc),
-                                );
-                            }
-                        }
+                FileManager1Request::ShowFolders { paths, startup_id } => {
+                    if paths.is_empty() {
+                        focus_window_with_token(startup_id)
+                    } else {
+                        self.handle_ipc_command(IpcCommand::OpenPaths(paths), startup_id)
                     }
-                    if !tasks.is_empty() {
-                        tasks.push(focus_main_window());
-                    }
-                    Task::batch(tasks)
                 }
-                FileManager1Request::ShowItems { paths } => {
-                    if let Some(target) = paths.into_iter().next()
-                        && let Some(parent) = target.parent().map(Path::to_path_buf)
-                    {
-                        let t = self.open_tab_in_pane(self.active_pane, parent);
-                        self.active_tab_mut().selection.click(target);
-                        return Task::batch([t, focus_main_window()]);
-                    }
-                    Task::none()
+                FileManager1Request::ShowItems { paths, startup_id } => {
+                    self.handle_show_items(paths, startup_id)
                 }
-                FileManager1Request::ShowItemProperties { paths } => {
-                    if let Some(target) = paths.into_iter().next()
-                        && let Some(parent) = target.parent().map(Path::to_path_buf)
-                    {
-                        let nav = self.navigate_active(parent);
-                        self.active_tab_mut().selection.click(target);
-                        let props = self.update(Message::OpenPropertiesModal);
-                        return Task::batch([nav, props, focus_main_window()]);
-                    }
-                    Task::none()
+                FileManager1Request::ShowItemProperties { paths, startup_id } => {
+                    self.handle_show_item_properties(paths, startup_id)
                 }
             },
 
@@ -4616,6 +4580,8 @@ impl QuickFm {
                 tasks.push(focus_window_with_token(token));
                 Task::batch(tasks)
             }
+            IpcCommand::ShowItems(paths) => self.handle_show_items(paths, token),
+            IpcCommand::ShowItemProperties(paths) => self.handle_show_item_properties(paths, token),
             IpcCommand::FindFiles(root) => {
                 let nav = if root.is_dir() {
                     self.open_tab_in_pane(self.active_pane, root)
@@ -4630,6 +4596,109 @@ impl QuickFm {
                 focus_window_with_token(token)
             }
         }
+    }
+
+    fn open_properties_for_targets(&mut self, targets: Vec<PathBuf>) -> Task<Message> {
+        self.context_menu = None;
+        if targets.is_empty() {
+            return Task::none();
+        }
+        let first = targets[0].clone();
+        let entry_ref = self.active_tab().entries.iter().find(|e| e.path == first);
+        let is_dir = entry_ref
+            .map(|e| e.is_directory())
+            .unwrap_or_else(|| first.is_dir());
+        let mime_type = entry_ref
+            .map(|e| self.assets.guess_mime(e))
+            .unwrap_or_else(|| {
+                if is_dir {
+                    "inode/directory".to_string()
+                } else {
+                    "application/octet-stream".to_string()
+                }
+            });
+        let symlink_target = entry_ref
+            .and_then(|e| e.symlink_target.clone())
+            .or_else(|| std::fs::read_link(&first).ok());
+        let mode = entry_ref.and_then(|e| e.mode).unwrap_or(0o644);
+        let default_app_id = default_app_for_mime(&mime_type);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let targets_for_stats = targets.clone();
+        let cancel_clone = Arc::clone(&cancel);
+
+        self.modal = Some(ActiveModal::Properties(PropertiesModalState {
+            targets,
+            active_tab: PropertiesTab::General,
+            mime_type,
+            symlink_target,
+            is_dir,
+            stats: None,
+            stats_loading: true,
+            stats_cancel: cancel,
+            mode,
+            octal_input: format!("{:04o}", mode & 0o7777),
+            recursive_chmod: false,
+            default_app_id,
+            checksums: None,
+            checksums_loading: false,
+            verify_hash_input: String::new(),
+        }));
+
+        Task::perform(
+            compute_recursive_stats(targets_for_stats, cancel_clone),
+            Message::PropertiesStatsLoaded,
+        )
+    }
+
+    fn handle_show_items(&mut self, paths: Vec<PathBuf>, token: Option<String>) -> Task<Message> {
+        let Some(first) = paths.first() else {
+            return Task::none();
+        };
+        let open_dir = first
+            .parent()
+            .filter(|par| par.is_dir())
+            .map(Path::to_path_buf)
+            .or_else(|| first.is_dir().then(|| first.clone()));
+        let Some(dir) = open_dir else {
+            return Task::none();
+        };
+        let same_parent: Vec<PathBuf> = paths
+            .iter()
+            .filter(|p| p.parent() == Some(dir.as_path()))
+            .cloned()
+            .collect();
+        let t = self.open_tab_in_pane(self.active_pane, dir);
+        select_paths_in(&mut self.active_tab_mut().selection, &same_parent);
+        Task::batch([t, focus_window_with_token(token)])
+    }
+
+    fn handle_show_item_properties(
+        &mut self,
+        paths: Vec<PathBuf>,
+        token: Option<String>,
+    ) -> Task<Message> {
+        let Some(first) = paths.first() else {
+            return Task::none();
+        };
+        let open_dir = first
+            .parent()
+            .filter(|par| par.is_dir())
+            .map(Path::to_path_buf)
+            .or_else(|| first.is_dir().then(|| first.clone()));
+        let nav = if let Some(dir) = open_dir {
+            let same_parent: Vec<PathBuf> = paths
+                .iter()
+                .filter(|p| p.parent() == Some(dir.as_path()))
+                .cloned()
+                .collect();
+            let t = self.navigate_active(dir);
+            select_paths_in(&mut self.active_tab_mut().selection, &same_parent);
+            t
+        } else {
+            Task::none()
+        };
+        let props = self.open_properties_for_targets(paths);
+        Task::batch([nav, props, focus_window_with_token(token)])
     }
 
     fn activate_path(&mut self, path: PathBuf) -> Task<Message> {
@@ -5353,6 +5422,18 @@ fn friendly_type_label(mime: &str, is_dir: bool) -> String {
             } else {
                 other.to_string()
             }
+        }
+    }
+}
+
+fn select_paths_in(selection: &mut SelectionState, paths: &[PathBuf]) {
+    let Some((first, rest)) = paths.split_first() else {
+        return;
+    };
+    selection.click(first.clone());
+    for p in rest {
+        if !selection.is_selected(p) {
+            selection.ctrl_click(p.clone());
         }
     }
 }
