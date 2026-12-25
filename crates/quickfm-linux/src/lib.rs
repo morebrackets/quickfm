@@ -5,6 +5,7 @@ pub mod dbus_fm1;
 pub mod icons;
 pub mod mime;
 pub mod portal;
+pub mod portal_chooser;
 pub mod udisks;
 
 pub use actions::{
@@ -23,6 +24,11 @@ pub use dbus_fm1::{FileManager1Request, decode_uri_list, serve_file_manager1};
 pub use icons::{IconResolver, ResolvedIcon, detect_icon_theme};
 pub use mime::{MimeDatabase, is_archive_path, is_image_path};
 pub use portal::{PortalAppearance, query_portal_appearance};
+pub use portal_chooser::{
+    ChooserFilter, ChooserMode, ChooserRequest, ChooserResponse, decode_portal_byte_path,
+    load_chooser_request, load_chooser_response, run_file_chooser_portal_daemon,
+    save_chooser_request, save_chooser_response,
+};
 pub use udisks::{
     VolumeDevice, discover_network_and_fstab_volumes, eject_drive, filesystem_space,
     list_network_and_fstab_volumes_sync, list_volumes, mount_volume, should_ignore_volume,

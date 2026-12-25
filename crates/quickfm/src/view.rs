@@ -1,6 +1,7 @@
 use crate::app::{
-    ActiveDropdown, FILTER_INPUT_ID, INLINE_RENAME_INPUT_ID, LOCATION_INPUT_ID, Message, Pane,
-    QuickFm, Tab, TrackedJob, TrackedJobState,
+    ActiveDropdown, CHOOSER_FILENAME_INPUT_ID, ChooserSession, FILTER_INPUT_ID,
+    INLINE_RENAME_INPUT_ID, LOCATION_INPUT_ID, Message, Pane, QuickFm, Tab, TrackedJob,
+    TrackedJobState,
 };
 use crate::icons::{render_entry_icon, render_network_folder_icon, with_access_charm};
 use crate::modals::{view_context_menu, view_dropdown_overlay, view_modal_overlay};
@@ -20,7 +21,7 @@ use quickfm_core::{
     AccessLevel, KeymapMode, Place, PlaceKind, SidebarMode, SortColumn, SortOrder,
     SplitOrientation, ViewMode,
 };
-use quickfm_linux::VolumeDevice;
+use quickfm_linux::{ChooserMode, VolumeDevice};
 use quickfm_vfs::Location;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -98,9 +99,15 @@ impl QuickFm {
                 .push(view_jobs_drawer(self));
         }
 
-        layout = layout
-            .push(rule::horizontal(1).style(ui_theme::hairline_rule))
-            .push(view_status_bar(self, active_tab));
+        if let Some(chooser) = &self.chooser {
+            layout = layout
+                .push(rule::horizontal(1).style(ui_theme::hairline_rule))
+                .push(view_chooser_bar(self, active_tab, chooser));
+        } else {
+            layout = layout
+                .push(rule::horizontal(1).style(ui_theme::hairline_rule))
+                .push(view_status_bar(self, active_tab));
+        }
 
         let mut layers = stack![layout];
 
@@ -459,16 +466,20 @@ fn view_pane_container<'a>(app: &'a QuickFm, pane_idx: usize) -> Element<'a, Mes
     let tab = pane.active();
     let is_active_pane = app.active_pane == pane_idx;
 
-    let tabs_bar = view_pane_tabs(app, pane_idx, pane, is_active_pane);
     let file_pane = view_file_pane(app, pane_idx, tab);
 
-    let inner = column![
-        tabs_bar,
-        rule::horizontal(1).style(ui_theme::hairline_rule),
-        file_pane
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill);
+    let inner = if app.chooser.is_some() {
+        column![file_pane].width(Length::Fill).height(Length::Fill)
+    } else {
+        let tabs_bar = view_pane_tabs(app, pane_idx, pane, is_active_pane);
+        column![
+            tabs_bar,
+            rule::horizontal(1).style(ui_theme::hairline_rule),
+            file_pane
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+    };
 
     let wrapped = container(inner)
         .width(Length::Fill)
@@ -1999,5 +2010,122 @@ fn view_status_bar<'a>(app: &'a QuickFm, tab: &'a Tab) -> Element<'a, Message> {
         .padding([6, 14])
         .width(Length::Fill)
         .style(ui_theme::status_bar_surface)
+        .into()
+}
+
+fn view_chooser_bar<'a>(
+    app: &'a QuickFm,
+    tab: &'a Tab,
+    chooser: &'a ChooserSession,
+) -> Element<'a, Message> {
+    let mut bar_col = column![].spacing(8);
+
+    if let Some(existing) = &chooser.confirm_overwrite {
+        let name = existing
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| existing.display().to_string());
+        let warn = container(
+            row![
+                text(format!("'{name}' already exists. Replace it?"))
+                    .size(12.5)
+                    .style(|t: &Theme| text::Style {
+                        color: Some(UiPalette::from_theme(t).danger),
+                    }),
+                space::horizontal(),
+                button(text("Keep Editing").size(12))
+                    .padding([5, 12])
+                    .style(ui_theme::secondary_cta_btn)
+                    .on_press(Message::ChooserDismissOverwrite),
+                button(text("Replace").size(12))
+                    .padding([5, 14])
+                    .style(ui_theme::danger_cta_btn)
+                    .on_press(Message::ChooserConfirmOverwrite),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 12])
+        .width(Length::Fill)
+        .style(ui_theme::breadcrumb_bar);
+        bar_col = bar_col.push(warn);
+    }
+
+    let mut action_row = row![].spacing(10).align_y(Alignment::Center);
+
+    if chooser.request.mode == ChooserMode::SaveFile {
+        action_row = action_row
+            .push(text("Name:").size(12.5).style(|t: &Theme| text::Style {
+                color: Some(UiPalette::from_theme(t).text_secondary),
+            }))
+            .push(
+                text_input("Filename...", &chooser.filename_input)
+                    .id(Id::new(CHOOSER_FILENAME_INPUT_ID))
+                    .on_input(Message::ChooserFilenameChanged)
+                    .on_submit(Message::ChooserAccept)
+                    .style(ui_theme::pill_input)
+                    .padding([7, 12])
+                    .size(13)
+                    .width(Length::Fill),
+            );
+    } else {
+        let summary = if let Some(notice) = &app.status_notice {
+            notice.clone()
+        } else if chooser.request.directory {
+            format!("Folder: {}", tab.current_dir().display())
+        } else {
+            let sel = tab.selection.len();
+            if sel > 0 {
+                format!("{sel} item(s) selected")
+            } else {
+                format!("{} items", tab.visible_indices.len())
+            }
+        };
+        action_row = action_row.push(
+            text(summary)
+                .size(12)
+                .style(|t: &Theme| text::Style {
+                    color: Some(UiPalette::from_theme(t).text_secondary),
+                })
+                .width(Length::Fill),
+        );
+    }
+
+    if !chooser.request.filters.is_empty() {
+        let filter_label = match chooser
+            .active_filter
+            .and_then(|i| chooser.request.filters.get(i))
+        {
+            Some(f) => format!("Filter: {}", f.name),
+            None => "Filter: All Files".to_string(),
+        };
+        action_row = action_row.push(
+            button(text(filter_label).size(12))
+                .padding([7, 12])
+                .style(ui_theme::secondary_cta_btn)
+                .on_press(Message::ChooserCycleFilter),
+        );
+    }
+
+    action_row = action_row
+        .push(
+            button(text("Cancel").size(12.5))
+                .padding([7, 16])
+                .style(ui_theme::secondary_cta_btn)
+                .on_press(Message::ChooserCancel),
+        )
+        .push(
+            button(text(chooser.request.default_accept_label()).size(12.5))
+                .padding([7, 18])
+                .style(ui_theme::primary_cta_btn)
+                .on_press(Message::ChooserAccept),
+        );
+
+    bar_col = bar_col.push(action_row);
+
+    container(bar_col)
+        .padding([10, 14])
+        .width(Length::Fill)
+        .style(ui_theme::header_bar)
         .into()
 }

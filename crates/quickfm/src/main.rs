@@ -17,6 +17,7 @@ use app::{LaunchOptions, QuickFm};
 use clap::Parser;
 use iced::Size;
 use quickfm_core::{IpcCommand, expand_user_path, ipc_socket_path, try_send_ipc_command};
+use quickfm_linux::{load_chooser_request, run_file_chooser_portal_daemon};
 use std::path::PathBuf;
 
 /// QuickFM — A modern, clean-room, blazing-fast Rust file manager
@@ -42,10 +43,65 @@ struct Cli {
     /// Open directly into the Find Files dialog
     #[arg(long)]
     find_files: bool,
+
+    /// Run headless XDG FileChooser portal backend (`org.freedesktop.impl.portal.desktop.quickfm`)
+    #[arg(long)]
+    portal: bool,
+
+    /// Internal: launch in File Chooser dialog mode using request TOML file
+    #[arg(long, value_name = "FILE", hide = true)]
+    chooser_request: Option<PathBuf>,
+
+    /// Internal: path to write File Chooser response TOML file
+    #[arg(long, value_name = "FILE", hide = true)]
+    chooser_response: Option<PathBuf>,
 }
 
 fn main() -> iced::Result {
     let cli = Cli::parse();
+
+    // Headless XDG Desktop Portal FileChooser backend (zero GUI overhead when idle)
+    if cli.portal {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("quickfm"));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("create portal tokio runtime");
+        if let Err(err) = rt.block_on(run_file_chooser_portal_daemon(exe)) {
+            eprintln!("quickfm portal error: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
+    // Dedicated Open / Save File Chooser window invoked by the XDG portal backend
+    if let (Some(req_path), Some(resp_path)) = (cli.chooser_request, cli.chooser_response) {
+        let req = match load_chooser_request(&req_path) {
+            Ok(r) => r,
+            Err(err) => {
+                eprintln!("quickfm chooser error: {err}");
+                std::process::exit(1);
+            }
+        };
+        let launch = LaunchOptions {
+            initial_paths: vec![req.initial_directory()],
+            profile: cli.profile,
+            open_find_files: false,
+            daemon_mode: false,
+            chooser: Some((req, resp_path)),
+        };
+        return iced::application(
+            move || QuickFm::boot_with_options(launch.clone()),
+            QuickFm::update,
+            QuickFm::view,
+        )
+        .title(QuickFm::title)
+        .theme(QuickFm::theme)
+        .subscription(QuickFm::subscription)
+        .window_size(Size::new(1060.0, 680.0))
+        .run();
+    }
+
     let resolved_paths: Vec<PathBuf> = cli.paths.iter().map(|p| expand_user_path(p)).collect();
 
     // Fast single-instance IPC forwarding (< 5 ms) unless --new-win or --daemon-mode is passed
@@ -74,6 +130,7 @@ fn main() -> iced::Result {
         profile: cli.profile,
         open_find_files: cli.find_files,
         daemon_mode: cli.daemon_mode,
+        chooser: None,
     };
 
     iced::application(

@@ -41,6 +41,13 @@ cargo run --release --all-features
 # Minimal software-only build (tiny-skia only, no wgpu)
 cargo run --release --no-default-features
 
+# Install for the current user (binary, desktop entry, default folder handler,
+# FileManager1 "Show in Folder" D-Bus service, and XDG FileChooser portal backend)
+./scripts/install.sh
+
+# Register the system-wide XDG FileChooser portal descriptor (Open/Save dialogs in other apps)
+sudo ./scripts/install.sh --portal-system && systemctl --user restart xdg-desktop-portal
+
 # Run all workspace tests & Clippy checks
 cargo test --workspace --all-features
 cargo clippy --workspace --all-targets --all-features -- -D warnings

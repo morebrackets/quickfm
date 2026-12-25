@@ -32,11 +32,12 @@ use quickfm_core::{
     sort_entries, spawn_job, state_dir, write_files_to_system_clipboard,
 };
 use quickfm_linux::{
-    Bookmark, CustomAction, DesktopApp, FileManager1Request, PortalAppearance, VolumeDevice,
-    apps_for_mime, default_app_for_mime, discover_desktop_apps, eject_drive, is_image_path,
-    launch_desktop_app, list_network_and_fstab_volumes_sync, list_volumes, load_custom_actions,
-    load_gtk_bookmarks, matching_actions, mount_volume, query_portal_appearance, rename_bookmark,
-    run_custom_action, save_gtk_bookmarks, serve_file_manager1, set_default_app_for_mime,
+    Bookmark, ChooserMode, ChooserRequest, ChooserResponse, CustomAction, DesktopApp,
+    FileManager1Request, PortalAppearance, VolumeDevice, apps_for_mime, default_app_for_mime,
+    discover_desktop_apps, eject_drive, is_image_path, launch_desktop_app,
+    list_network_and_fstab_volumes_sync, list_volumes, load_custom_actions, load_gtk_bookmarks,
+    matching_actions, mount_volume, query_portal_appearance, rename_bookmark, run_custom_action,
+    save_chooser_response, save_gtk_bookmarks, serve_file_manager1, set_default_app_for_mime,
     toggle_bookmark, unmount_volume,
 };
 use quickfm_preview::{
@@ -78,7 +79,17 @@ fn last_cursor_pos() -> Point {
 pub const INLINE_RENAME_INPUT_ID: &str = "inline-rename-input";
 pub const LOCATION_INPUT_ID: &str = "location-bar-input";
 pub const FILTER_INPUT_ID: &str = "filter-bar-input";
+pub const CHOOSER_FILENAME_INPUT_ID: &str = "chooser-filename-input";
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
+
+#[derive(Debug, Clone)]
+pub struct ChooserSession {
+    pub request: ChooserRequest,
+    pub response_path: PathBuf,
+    pub filename_input: String,
+    pub active_filter: Option<usize>,
+    pub confirm_overwrite: Option<PathBuf>,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct LaunchOptions {
@@ -86,6 +97,7 @@ pub struct LaunchOptions {
     pub profile: Option<String>,
     pub open_find_files: bool,
     pub daemon_mode: bool,
+    pub chooser: Option<(ChooserRequest, PathBuf)>,
 }
 
 #[derive(Debug, Clone)]
@@ -315,6 +327,12 @@ pub enum Message {
     WindowResized(Size),
     TypeAhead(String),
     KeyboardShortcut(Shortcut),
+    ChooserFilenameChanged(String),
+    ChooserCycleFilter,
+    ChooserAccept,
+    ChooserConfirmOverwrite,
+    ChooserDismissOverwrite,
+    ChooserCancel,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -717,6 +735,7 @@ impl Pane {
 pub struct QuickFm {
     pub profile: Option<String>,
     pub daemon_mode: bool,
+    pub chooser: Option<ChooserSession>,
     pub config: AppConfig,
     pub folder_prefs: FolderPreferencesStore,
     pub themes: Vec<ThemePack>,
@@ -788,6 +807,23 @@ impl QuickFm {
         let mut dual_pane = false;
         let mut split_orientation = SplitOrientation::Horizontal;
 
+        let chooser = launch.chooser.map(|(request, response_path)| {
+            let filename_input = request.current_name.clone().unwrap_or_default();
+            let active_filter = if request.filters.is_empty() {
+                None
+            } else {
+                Some(0)
+            };
+            ChooserSession {
+                request,
+                response_path,
+                filename_input,
+                active_filter,
+                confirm_overwrite: None,
+            }
+        });
+        let is_chooser = chooser.is_some();
+
         let cli_dirs: Vec<PathBuf> = launch
             .initial_paths
             .into_iter()
@@ -799,7 +835,7 @@ impl QuickFm {
                 primary_tabs.push(Tab::new(next_tab_id, dir, false));
                 next_tab_id += 1;
             }
-        } else if config.restore_session {
+        } else if !is_chooser && config.restore_session {
             for t in &session.tabs {
                 if t.path.is_dir() {
                     primary_tabs.push(Tab::new(next_tab_id, t.path.clone(), t.pinned));
@@ -848,6 +884,7 @@ impl QuickFm {
         let mut app = Self {
             profile: profile.clone(),
             daemon_mode: launch.daemon_mode,
+            chooser,
             config,
             folder_prefs,
             themes,
@@ -951,13 +988,28 @@ impl QuickFm {
         } else {
             Task::none()
         };
+        let focus_chooser = if let Some(c) = &app.chooser
+            && c.request.mode == ChooserMode::SaveFile
+        {
+            let (_, stem_end) = filename_stem_range(&c.filename_input, false);
+            let id = Id::new(CHOOSER_FILENAME_INPUT_ID);
+            Task::batch([
+                operation::focus(id.clone()),
+                operation::select_range(id, 0, stem_end),
+            ])
+        } else {
+            Task::none()
+        };
         (
             app,
-            Task::batch([load_tabs, load_apps, load_vols, load_portal]),
+            Task::batch([load_tabs, load_apps, load_vols, load_portal, focus_chooser]),
         )
     }
 
     pub fn title(&self) -> String {
+        if let Some(c) = &self.chooser {
+            return format!("{} — QuickFM", c.request.title);
+        }
         let tab = self.active_tab();
         let daemon = if self.daemon_mode { " (Daemon)" } else { "" };
         match &self.profile {
@@ -1208,11 +1260,15 @@ impl QuickFm {
 
         let jobs = Subscription::run(job_event_stream).map(Message::JobStreamEvent);
         let watch = Subscription::run(watch_event_stream).map(Message::WatchStreamEvent);
-        let fm1 = Subscription::run(file_manager1_stream).map(Message::FileManager1Event);
-        let sock = ipc_socket_path(self.profile.as_deref());
-        let ipc = Subscription::run_with(sock, ipc_event_stream).map(Message::IpcReceived);
 
-        let mut subs = vec![events, jobs, watch, fm1, ipc];
+        let mut subs = vec![events, jobs, watch];
+        if self.chooser.is_none() {
+            let fm1 = Subscription::run(file_manager1_stream).map(Message::FileManager1Event);
+            let sock = ipc_socket_path(self.profile.as_deref());
+            let ipc = Subscription::run_with(sock, ipc_event_stream).map(Message::IpcReceived);
+            subs.push(fm1);
+            subs.push(ipc);
+        }
         if self.marquee.is_some() {
             subs.push(event::listen_with(|evt, _status, _id| match evt {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => {
@@ -2568,18 +2624,25 @@ impl QuickFm {
 
             Message::FilterChanged(value) => {
                 let view_mode = self.view_mode;
-                let tab = self.panes[self.active_pane].active_mut();
+                let pane = self.active_pane;
+                let tab_idx = self.panes[pane].active_tab;
+                let tab = &mut self.panes[pane].tabs[tab_idx];
                 tab.filter = value;
                 tab.rebuild_visible_cache();
-                tab.ensure_display_cached(&mut self.assets, view_mode);
+                self.apply_chooser_filter(pane, tab_idx);
+                self.panes[pane].tabs[tab_idx].ensure_display_cached(&mut self.assets, view_mode);
                 Task::none()
             }
 
             Message::ClearFilter => {
                 let view_mode = self.view_mode;
-                let tab = self.panes[self.active_pane].active_mut();
+                let pane = self.active_pane;
+                let tab_idx = self.panes[pane].active_tab;
+                let tab = &mut self.panes[pane].tabs[tab_idx];
                 tab.filter.clear();
                 tab.rebuild_visible_cache();
+                self.apply_chooser_filter(pane, tab_idx);
+                let tab = &mut self.panes[pane].tabs[tab_idx];
                 tab.ensure_display_cached(&mut self.assets, view_mode);
                 tab.selection.clear();
                 self.vim.exit_visual();
@@ -2853,6 +2916,15 @@ impl QuickFm {
                     self.last_click = None;
                 } else {
                     self.active_tab_mut().selection.click(path.clone());
+                    // In SaveFile chooser mode, single-clicking a file fills the filename box.
+                    if let Some(c) = &mut self.chooser
+                        && c.request.mode == ChooserMode::SaveFile
+                        && !path.is_dir()
+                        && let Some(name) = path.file_name()
+                    {
+                        c.filename_input = name.to_string_lossy().into_owned();
+                        c.confirm_overwrite = None;
+                    }
                     if is_double || self.config.single_click_activate {
                         self.last_click = None;
                         return self.activate_path(path);
@@ -3763,6 +3835,8 @@ impl QuickFm {
                 }
                 if loaded_active {
                     let view_mode = self.view_mode;
+                    let active_tab_idx = self.panes[self.active_pane].active_tab;
+                    self.apply_chooser_filter(self.active_pane, active_tab_idx);
                     self.panes[self.active_pane]
                         .active_mut()
                         .ensure_display_cached(&mut self.assets, view_mode);
@@ -3816,6 +3890,52 @@ impl QuickFm {
             }
 
             Message::KeyboardShortcut(shortcut) => self.handle_shortcut(shortcut),
+
+            Message::ChooserFilenameChanged(val) => {
+                if let Some(c) = &mut self.chooser {
+                    c.filename_input = val;
+                    c.confirm_overwrite = None;
+                }
+                Task::none()
+            }
+
+            Message::ChooserCycleFilter => {
+                if let Some(c) = &mut self.chooser
+                    && !c.request.filters.is_empty()
+                {
+                    c.active_filter = match c.active_filter {
+                        None => Some(0),
+                        Some(i) if i + 1 < c.request.filters.len() => Some(i + 1),
+                        Some(_) => None,
+                    };
+                    let pane = self.active_pane;
+                    let tab_idx = self.panes[pane].active_tab;
+                    let view_mode = self.view_mode;
+                    self.panes[pane].tabs[tab_idx].rebuild_visible_cache();
+                    self.apply_chooser_filter(pane, tab_idx);
+                    self.panes[pane].tabs[tab_idx]
+                        .ensure_display_cached(&mut self.assets, view_mode);
+                }
+                Task::none()
+            }
+
+            Message::ChooserAccept => self.finish_chooser_accept(false),
+
+            Message::ChooserConfirmOverwrite => self.finish_chooser_accept(true),
+
+            Message::ChooserDismissOverwrite => {
+                if let Some(c) = &mut self.chooser {
+                    c.confirm_overwrite = None;
+                }
+                Task::none()
+            }
+
+            Message::ChooserCancel => {
+                if let Some(c) = &self.chooser {
+                    let _ = save_chooser_response(&c.response_path, &ChooserResponse::cancelled());
+                }
+                iced::exit()
+            }
         }
     }
 
@@ -3902,6 +4022,16 @@ impl QuickFm {
                 self.vim.exit_visual();
                 self.status_notice = Some("-- NORMAL --".to_string());
                 return Task::none();
+            }
+            if !self.active_tab().filter.is_empty() {
+                return self.update(Message::ClearFilter);
+            }
+            if let Some(c) = &mut self.chooser {
+                if c.confirm_overwrite.is_some() {
+                    c.confirm_overwrite = None;
+                    return Task::none();
+                }
+                return self.update(Message::ChooserCancel);
             }
             return self.update(Message::ClearFilter);
         }
@@ -4299,6 +4429,23 @@ impl QuickFm {
                 return Task::none();
             }
             self.navigate_active(path)
+        } else if let Some(c) = &mut self.chooser {
+            match c.request.mode {
+                ChooserMode::OpenFile if !c.request.directory => {
+                    let _ = save_chooser_response(
+                        &c.response_path,
+                        &ChooserResponse::accepted(vec![path]),
+                    );
+                    iced::exit()
+                }
+                ChooserMode::SaveFile => {
+                    if let Some(name) = path.file_name() {
+                        c.filename_input = name.to_string_lossy().into_owned();
+                    }
+                    self.finish_chooser_accept(false)
+                }
+                _ => Task::none(),
+            }
         } else if is_browsable_archive(&path) {
             self.navigate_location(Location::Archive {
                 archive: path,
@@ -4548,7 +4695,8 @@ impl QuickFm {
             tab.reset_display_cache();
             tab.hidden_count = hidden_count;
             tab.selection.retain_existing(&valid_paths);
-            tab.ensure_display_cached(&mut self.assets, view_mode);
+            self.apply_chooser_filter(pane_idx, tab_index);
+            self.panes[pane_idx].tabs[tab_index].ensure_display_cached(&mut self.assets, view_mode);
 
             let is_active =
                 pane_idx == self.active_pane && tab_id == self.panes[pane_idx].active().id;
@@ -4668,7 +4816,121 @@ impl QuickFm {
         });
     }
 
+    fn apply_chooser_filter(&mut self, pane_idx: usize, tab_index: usize) {
+        let Some(filter) = self
+            .chooser
+            .as_ref()
+            .and_then(|c| c.active_filter.and_then(|i| c.request.filters.get(i)))
+            .cloned()
+        else {
+            return;
+        };
+        let tab = &mut self.panes[pane_idx].tabs[tab_index];
+        let assets = &mut self.assets;
+        tab.visible_indices.retain(|&idx| {
+            let Some(entry) = tab.entries.get(idx) else {
+                return false;
+            };
+            if entry.is_directory() {
+                return true;
+            }
+            let mime = assets.guess_mime_cached(entry);
+            filter.matches(&entry.name, &mime, false)
+        });
+    }
+
+    fn finish_chooser_accept(&mut self, force_overwrite: bool) -> Task<Message> {
+        let Some(c) = &self.chooser else {
+            return Task::none();
+        };
+        let mode = c.request.mode;
+        let pick_dir = c.request.directory;
+        let multiple = c.request.multiple;
+        let save_files = c.request.save_files.clone();
+        let filename_input = c.filename_input.trim().to_string();
+        let resp_path = c.response_path.clone();
+
+        let current_dir = self.active_tab().current_dir().to_path_buf();
+        let ordered = self.active_tab().visible_paths();
+        let selected = self.active_tab().selection.effective_targets(&ordered);
+
+        match mode {
+            ChooserMode::OpenFile if pick_dir => {
+                let dirs: Vec<PathBuf> = selected.into_iter().filter(|p| p.is_dir()).collect();
+                let chosen = if dirs.is_empty() {
+                    vec![current_dir]
+                } else if multiple {
+                    dirs
+                } else {
+                    vec![dirs[0].clone()]
+                };
+                let _ = save_chooser_response(&resp_path, &ChooserResponse::accepted(chosen));
+                iced::exit()
+            }
+            ChooserMode::OpenFile => {
+                let files: Vec<PathBuf> = selected.into_iter().filter(|p| !p.is_dir()).collect();
+                if files.is_empty() {
+                    if let Some(dir) = self
+                        .active_tab()
+                        .selection
+                        .primary(&ordered)
+                        .filter(|p| p.is_dir())
+                    {
+                        return self.navigate_active(dir);
+                    }
+                    self.status_notice = Some("Select a file to open".to_string());
+                    return Task::none();
+                }
+                let chosen = if multiple {
+                    files
+                } else {
+                    vec![files[0].clone()]
+                };
+                let _ = save_chooser_response(&resp_path, &ChooserResponse::accepted(chosen));
+                iced::exit()
+            }
+            ChooserMode::SaveFile => {
+                if filename_input.is_empty() {
+                    self.status_notice = Some("Enter a filename to save".to_string());
+                    return Task::none();
+                }
+                let target = if Path::new(&filename_input).is_absolute() {
+                    PathBuf::from(&filename_input)
+                } else {
+                    current_dir.join(&filename_input)
+                };
+                if target.is_dir() {
+                    return self.navigate_active(target);
+                }
+                if target.exists() && !force_overwrite {
+                    if let Some(chooser) = &mut self.chooser {
+                        chooser.confirm_overwrite = Some(target);
+                    }
+                    return Task::none();
+                }
+                let _ = save_chooser_response(&resp_path, &ChooserResponse::accepted(vec![target]));
+                iced::exit()
+            }
+            ChooserMode::SaveFiles => {
+                let target_dir = selected
+                    .into_iter()
+                    .find(|p| p.is_dir())
+                    .unwrap_or(current_dir);
+                let chosen: Vec<PathBuf> = if save_files.is_empty() {
+                    vec![target_dir]
+                } else {
+                    save_files.into_iter().map(|f| target_dir.join(f)).collect()
+                };
+                let _ = save_chooser_response(&resp_path, &ChooserResponse::accepted(chosen));
+                iced::exit()
+            }
+        }
+    }
+
     fn persist_session(&self) {
+        if self.chooser.is_some() {
+            return;
+        }
         let session = SessionState {
             tabs: self.panes[0]
                 .tabs
