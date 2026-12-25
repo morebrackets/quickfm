@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=QuickFM
+GenericName=File Manager
+Comment=Modern, clean-room, blazing-fast Rust desktop file manager
+Icon=org.morebrackets.QuickFM
+Exec=quickfm %U
+Terminal=false
+Categories=System;FileTools;FileManager;Utility;
+Keywords=file;manager;explorer;folder;directory;files;
+MimeType=inode/directory;
+StartupNotify=true
+StartupWMClass=quickfm
+Actions=new-window;find-files;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=quickfm --new-win
+
+[Desktop Action find-files]
+Name=Find Files
+Exec=quickfm --find-files

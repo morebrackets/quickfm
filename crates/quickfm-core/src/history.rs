@@ -53,6 +53,31 @@ impl NavigationHistory {
             None
         }
     }
+
+    /// Returns `(history_index, &Path)` entries behind the current position, most recent first.
+    pub fn back_entries(&self) -> Vec<(usize, &Path)> {
+        (0..self.index)
+            .rev()
+            .map(|i| (i, self.entries[i].as_path()))
+            .collect()
+    }
+
+    /// Returns `(history_index, &Path)` entries ahead of the current position, nearest first.
+    pub fn forward_entries(&self) -> Vec<(usize, &Path)> {
+        ((self.index + 1)..self.entries.len())
+            .map(|i| (i, self.entries[i].as_path()))
+            .collect()
+    }
+
+    /// Jumps directly to an entry by its stack index (used by history dropdowns).
+    pub fn jump_to(&mut self, idx: usize) -> Option<&Path> {
+        if idx < self.entries.len() && idx != self.index {
+            self.index = idx;
+            Some(self.current())
+        } else {
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -60,7 +85,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn back_forward_and_branch_truncation() {
+    fn back_forward_dropdown_and_branch_truncation() {
         let mut history = NavigationHistory::new(PathBuf::from("/home"));
         assert!(!history.can_go_back());
         assert!(!history.can_go_forward());
@@ -68,9 +93,12 @@ mod tests {
         history.visit(PathBuf::from("/home/user"));
         history.visit(PathBuf::from("/home/user/docs"));
         assert_eq!(history.current(), Path::new("/home/user/docs"));
+        assert_eq!(history.back_entries().len(), 2);
+        assert_eq!(history.back_entries()[0], (1, Path::new("/home/user")));
 
-        assert_eq!(history.go_back(), Some(Path::new("/home/user")));
-        assert!(history.can_go_forward());
+        assert_eq!(history.jump_to(0), Some(Path::new("/home")));
+        assert_eq!(history.forward_entries().len(), 2);
+        assert_eq!(history.go_forward(), Some(Path::new("/home/user")));
 
         // Visiting a new path clears the old forward history.
         history.visit(PathBuf::from("/tmp"));

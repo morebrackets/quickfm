@@ -60,10 +60,20 @@ pub fn default_places() -> Vec<Place> {
         kind: PlaceKind::Root,
     });
 
+    #[cfg(windows)]
+    if PathBuf::from("C:\\").is_dir() {
+        places.push(Place {
+            name: "Local Disk (C:)".to_string(),
+            path: PathBuf::from("C:\\"),
+            kind: PlaceKind::Root,
+        });
+    }
+
     places
 }
 
-/// Returns mounted user-accessible volumes on Linux, or an empty list on other platforms for now.
+/// Returns mounted user-accessible volumes across Linux (`/proc/mounts`), macOS (`/Volumes`),
+/// and Windows (existing drive letters `A:\`..`Z:\`).
 pub fn mounted_volumes() -> Vec<Place> {
     #[cfg(target_os = "linux")]
     {
@@ -73,10 +83,64 @@ pub fn mounted_volumes() -> Vec<Place> {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        discover_macos_volumes(std::path::Path::new("/Volumes"))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        discover_windows_drives()
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         Vec::new()
     }
+}
+
+/// Discovers mounted macOS volumes under `/Volumes` (or a test directory).
+pub fn discover_macos_volumes(volumes_dir: &std::path::Path) -> Vec<Place> {
+    let Ok(rd) = std::fs::read_dir(volumes_dir) else {
+        return Vec::new();
+    };
+    let mut vols: Vec<Place> = rd
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                return None;
+            }
+            Some(Place {
+                name,
+                path,
+                kind: PlaceKind::Volume,
+            })
+        })
+        .collect();
+    vols.sort_by_key(|v| v.name.to_lowercase());
+    vols
+}
+
+#[cfg(target_os = "windows")]
+fn discover_windows_drives() -> Vec<Place> {
+    let mut drives = Vec::new();
+    for letter in b'A'..=b'Z' {
+        let root = format!("{}:\\", letter as char);
+        let path = PathBuf::from(&root);
+        if path.is_dir() {
+            drives.push(Place {
+                name: format!("Drive ({}:)", letter as char),
+                path,
+                kind: PlaceKind::Volume,
+            });
+        }
+    }
+    drives
 }
 
 /// Parses Linux `/proc/mounts` lines into user-facing mounted volumes.
@@ -119,19 +183,29 @@ pub fn parse_proc_mounts(content: &str) -> Vec<Place> {
         else {
             continue;
         };
+        let options = parts.next().unwrap_or("");
 
-        if IGNORED_FS.contains(&fs_type) {
+        if IGNORED_FS.contains(&fs_type)
+            || device.starts_with("/dev/loop")
+            || device.starts_with("/dev/zram")
+            || options
+                .split(',')
+                .any(|opt| opt == "x-gvfs-hide" || opt == "x-gdu.hide")
+        {
             continue;
         }
 
         let mount = unescape_mount_path(raw_mount);
         if mount == "/"
+            || mount == "/home"
             || mount.starts_with("/boot")
+            || mount.starts_with("/efi")
             || mount.starts_with("/snap")
             || mount.starts_with("/sys")
             || mount.starts_with("/proc")
             || mount.starts_with("/dev")
-            || mount.starts_with("/var/lib")
+            || mount.starts_with("/var")
+            || mount.starts_with("/run/snapd")
         {
             continue;
         }
@@ -178,10 +252,12 @@ mod tests {
         let sample = "\
 sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0
 /dev/nvme0n1p2 / ext4 rw,relatime 0 0
+/dev/nvme0n1p3 /home ext4 rw,relatime 0 0
 /dev/nvme0n1p1 /boot/efi vfat rw 0 0
 /dev/sda1 /media/ninja/Backup\\040Drive exfat rw 0 0
 /dev/sdb1 /mnt/data ext4 rw 0 0
-/dev/loop0 /snap/core/123 squashfs ro 0 0
+/dev/sdc1 /mnt/hidden ext4 rw,x-gvfs-hide 0 0
+/dev/loop0 /snap/core/123 squashfs ro,x-gdu.hide,x-gvfs-hide 0 0
 ";
 
         let volumes = parse_proc_mounts(sample);

@@ -21,4 +21,19 @@ pub enum CoreError {
 
     #[error("Background task failed: {0}")]
     TaskJoin(String),
+
+    #[error("Operation cancelled")]
+    Cancelled,
+
+    #[error("Trash error: {0}")]
+    Trash(String),
+
+    #[error("Configuration error: {0}")]
+    Config(String),
+
+    #[error("Terminal launch error: {0}")]
+    Terminal(String),
+
+    #[error("Clipboard error: {0}")]
+    Clipboard(String),
 }

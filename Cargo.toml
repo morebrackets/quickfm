@@ -1,19 +1,62 @@
 [workspace]
-members = ["crates/quickfm-core", "crates/quickfm"]
+members = [
+    "crates/quickfm-core",
+    "crates/quickfm-linux",
+    "crates/quickfm-preview",
+    "crates/quickfm-search",
+    "crates/quickfm-vfs",
+    "crates/quickfm",
+]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "Unlicense"
 repository = "https://github.com/morebrackets/quickfm"
-description = "A modern, clean-room, lightweight Rust file manager inspired by PCManFM"
+description = "A modern, clean-room, lightweight Rust file manager"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
 
 [workspace.dependencies]
+arboard = { version = "3.7", default-features = false }
+async-trait = "0.1"
+blake3 = "1.8"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4.6", default-features = false, features = ["derive", "help", "std", "usage"] }
 dirs = "7.0"
+flate2 = "1.1"
+freedesktop-desktop-entry = { version = "0.8", default-features = false }
+freedesktop-icons = "0.4"
 humansize = "2.1"
-iced = { version = "0.14", features = ["tokio"] }
+iced = { version = "0.14", default-features = false, features = ["advanced", "canvas", "crisp", "image-without-codecs", "svg", "tiny-skia", "tokio", "wayland", "x11"] }
+ignore = "0.4"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+md-5 = "0.11"
+natord = "1.0"
+notify = "9.0"
+nucleo-matcher = "0.3"
 open = "5.4"
+portable-pty = "0.9"
+regex = "1.13"
+russh = { version = "0.67", default-features = false, features = ["cipher-aes-ctr", "cipher-aes-gcm", "flate2", "kex-dh", "kex-ecdh", "key-ecdsa", "key-encryption", "key-rsa", "ring"] }
+russh-sftp = "4.0"
+rustix = { version = "1.1", features = ["fs"] }
+serde = { version = "1.0", features = ["derive"] }
+sha2 = "0.11"
+syntect = { version = "5.3", default-features = false, features = ["parsing", "default-syntaxes", "default-themes", "regex-fancy"] }
+tar = "0.4"
 thiserror = "2.0"
-tokio = { version = "1.55", features = ["fs", "rt-multi-thread", "sync"] }
+tokio = { version = "1.55", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+toml = "1.2"
+trash = "5.4"
+udisks2 = "0.4"
+xdg-mime = "0.4"
+zbus = { version = "6.8", default-features = false, features = ["object-manager", "proxy", "service", "tokio"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2", "zstd"] }
+zstd = "0.14"

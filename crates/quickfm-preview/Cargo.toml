@@ -1,0 +1,20 @@
+[package]
+name = "quickfm-preview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Async thumbnail pool and Quick Look file preview engine for QuickFM"
+
+[dependencies]
+dirs.workspace = true
+flate2.workspace = true
+image.workspace = true
+md-5.workspace = true
+quickfm-core = { path = "../quickfm-core" }
+syntect.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+zip.workspace = true
+zstd.workspace = true

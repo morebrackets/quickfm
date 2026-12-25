@@ -1,0 +1,91 @@
+.TH QUICKFM 1 "December 2026" "QuickFM 1.0.0" "User Commands"
+.SH NAME
+quickfm \- modern, clean-room, blazing-fast Rust desktop file manager
+.SH SYNOPSIS
+.B quickfm
+[\fIOPTIONS\fR] [\fIPATH\fR...]
+.SH DESCRIPTION
+.B QuickFM
+is a lightweight, GPU-accelerated desktop file manager written in pure Rust using Iced 0.14.
+It combines instant responsiveness and Freedesktop standards compliance with modern workflows
+including virtualized 100k-file views, dual-pane mode, Miller columns, Command Palette,
+Quick Look, Bulk Rename Studio, Disk Usage Analyzer, Duplicate Finder, and a unified async VFS.
+.SH OPTIONS
+.TP
+.BR \-\-new\-win
+Open a new window instead of forwarding paths to an existing QuickFM instance via IPC.
+.TP
+.BR \-\-daemon\-mode
+Run with the single-instance Unix-socket IPC and \fIorg.freedesktop.FileManager1\fR D-Bus service active.
+.TP
+.BR \-\-profile =\fINAME\fR
+Load isolated configuration, session, frecency, and IPC socket state for profile \fINAME\fR.
+.TP
+.BR \-\-find\-files
+Open directly into the recursive Find Files dialog rooted at the given path.
+.TP
+.BR \-h ", " \-\-help
+Display CLI help.
+.TP
+.BR \-V ", " \-\-version
+Display version information.
+.SH VIRTUAL LOCATIONS
+QuickFM accepts local paths as well as virtual URIs in the location bar (\fBCtrl+L\fR):
+.TP
+.B trash:///
+Browse trashed items with original path, restore, purge, and empty trash actions.
+.TP
+.B archive:///path/to/file.zip!/subdir
+Browse inside ZIP, TAR, TAR.GZ, and TAR.ZST archives read-only.
+.TP
+.B sftp://[user@]host[:port]/path
+Browse remote servers over pure-Rust SFTP using \fI~/.ssh/config\fR and SSH agent keys.
+.TP
+.B smb://host/share , dav://host/path
+Access mounted GVfs/FUSE remote shares on Linux.
+.SH KEYBOARD SHORTCUTS
+.TP
+.B Alt+Left / Alt+Right / Alt+Up
+Back / Forward / Parent directory.
+.TP
+.B Ctrl+1 .. Ctrl+5
+Switch between Icon, Compact, Thumbnail, Detailed List, and Miller Columns views.
+.TP
+.B F3 / Shift+F3 / Tab
+Toggle Dual-Pane split / Horizontal-Vertical orientation / Switch active pane.
+.TP
+.B F5 / F6
+Cross-pane Copy / Move in Dual-Pane mode (F5 refreshes in single-pane; Ctrl+R always refreshes).
+.TP
+.B F2 / F4 / F9
+Smart inline rename / Open in external terminal / Toggle sidebar.
+.TP
+.B Ctrl+Shift+P / Ctrl+P
+Command Palette / Frecency directory teleport & tab switcher.
+.TP
+.B Ctrl+F / Ctrl+Shift+F
+Focus live fuzzy filter bar / Recursive parallel Find Files.
+.TP
+.B Space / Ctrl+I / Alt+Enter
+Quick Look preview / Toggle Inspector pane / Multi-tab Properties & Checksums.
+.TP
+.B Ctrl+Z / Ctrl+Shift+Z
+Undo / Redo reversible file operations.
+.SH FILES
+.TP
+.I ~/.config/quickfm/config.toml
+Main configuration file.
+.TP
+.I ~/.config/quickfm/actions.toml
+Custom user actions (TOML).
+.TP
+.I ~/.local/share/file-manager/actions/*.desktop
+DES-EMA compatible custom actions.
+.TP
+.I ~/.config/gtk-3.0/bookmarks
+Shared desktop bookmarks.
+.TP
+.I ~/.local/state/quickfm/
+Persisted sessions, workspaces, per-folder view settings, and frecency database.
+.SH LICENSE
+Released into the public domain under The Unlicense.

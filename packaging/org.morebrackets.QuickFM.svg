@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="folderBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#4ea1f3"/>
+      <stop offset="100%" stop-color="#1c71d8"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffe066"/>
+      <stop offset="100%" stop-color="#f59f00"/>
+    </linearGradient>
+  </defs>
+  <!-- Folder back tab -->
+  <path d="M14 28 C14 22 19 18 25 18 L48 18 L57 29 L103 29 C109 29 114 34 114 40 L114 98 C114 104 109 109 103 109 L25 109 C19 109 14 104 14 98 Z" fill="#1a5fb4"/>
+  <!-- Folder front body -->
+  <rect x="14" y="36" width="100" height="74" rx="10" fill="url(#folderBg)"/>
+  <!-- Speed lightning bolt -->
+  <polygon points="71,44 47,76 63,76 57,102 83,68 67,68" fill="url(#bolt)"/>
+</svg>

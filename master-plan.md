@@ -1,6 +1,6 @@
 # QuickFM Master Plan
 
-> **Vision:** Build a modern, clean-room, blazing-fast Rust file manager inspired by [PCManFM](https://github.com/lxde/pcmanfm) (`lxde/pcmanfm` + `libfm`) and elevated with the best modern features from Dolphin, COSMIC Files, Yazi, Directory Opus, macOS Finder, and Everything.
+> **Vision:** Build a modern, clean-room, blazing-fast Rust desktop file manager combining zero-bloat performance, Freedesktop standards compliance, and the best modern workflows from COSMIC Files, Dolphin, Yazi, Directory Opus, macOS Finder, and Everything.
 
 - **Repository:** `morebrackets/quickfm`
 - **License:** The Unlicense (Public Domain — zero requirements)
@@ -11,14 +11,14 @@
 
 ## 1. Core Ethos & Non-Negotiable Performance Budgets
 
-PCManFM earned decades of loyalty for one reason above all else: **it respects your machine.** QuickFM preserves that zero-bloat discipline while eliminating C/GTK memory hazards, synchronous stalls, and dated UX friction.
+QuickFM is engineered around one non-negotiable principle: **it respects your machine.** It preserves zero-bloat performance discipline while eliminating C/GTK memory hazards, synchronous stalls, and dated UX friction.
 
 ### Design Tenets
 
 1. **Zero UI-Thread Blocking:** Never execute synchronous `std::fs`, archive decompression, thumbnail decoding, Git queries, D-Bus calls, or network I/O on the Iced UI thread.
 2. **Core / UI Separation:** All filesystem state, VFS providers, search, thumbnails, sorting, undo journals, and job scheduling live in GUI-independent crates that can be unit-tested and benchmarked headlessly.
 3. **Clean-Room & Standards-Compliant:** Interoperate seamlessly with existing Linux desktop conventions (Freedesktop MIME, Icon Themes, Thumbnail Managing Standard, Trash, `FileManager1` D-Bus, UDisks2, GTK bookmarks, `~/Templates`, and `~/.local/share/file-manager/actions/*.desktop`) without depending on GLib/GTK.
-4. **Progressive Complexity:** Out of the box, QuickFM looks and feels as clean and immediate as PCManFM. Power features (dual-pane, Miller columns, command palette, Quick Look, bulk rename, Vim keymap, disk analyzer, duplicates) are 1 keystroke away and cost zero resources when unused.
+4. **Progressive Complexity:** Out of the box, QuickFM looks and feels clean, calm, and immediate. Power features (dual-pane, Miller columns, command palette, Quick Look, bulk rename, Vim keymap, disk analyzer, duplicates) are 1 keystroke away and cost zero resources when unused.
 
 ### Performance & Quality Budgets
 
@@ -33,11 +33,11 @@ PCManFM earned decades of loyalty for one reason above all else: **it respects y
 
 ---
 
-## 2. Complete PCManFM (`lxde/pcmanfm` + `libfm`) Feature Parity Matrix
+## 2. Core Desktop File Manager Feature Matrix
 
-Every major capability from `lxde/pcmanfm`, `libfm`, and `pcmanfm-qt` audited and mapped to QuickFM:
+Core desktop file management capabilities mapped cleanly to QuickFM:
 
-| Domain | PCManFM / LibFM Feature | QuickFM Design | Target |
+| Domain | Core Capability | QuickFM Design | Target |
 |---|---|---|---|
 | **Tabs** | Multi-tab browsing, middle-click open in tab, drag-to-tab | Full tab strip + tab pinning + reopen closed tab (`Ctrl+Shift+T`) + drag-to-tab | v0.1 / v0.4 |
 | **Split View** | Dual-panel mode (`F3`), horizontal or vertical | Independent tab stacks per pane, `Tab` focus toggle, Commander-style `F5` copy / `F6` move across panes | v0.4 |
@@ -73,7 +73,7 @@ Every major capability from `lxde/pcmanfm`, `libfm`, and `pcmanfm-qt` audited an
 
 ## 3. Modern Differentiators ("Super Modern, Fast, and Better")
 
-Beyond matching PCManFM feature-for-feature, QuickFM incorporates the highest-leverage modern workflows from **Dolphin, COSMIC Files, Yazi, Directory Opus, macOS Finder, Zed, and Everything**:
+Beyond core desktop file management, QuickFM incorporates the highest-leverage modern workflows from **Dolphin, COSMIC Files, Yazi, Directory Opus, macOS Finder, Zed, and Everything**:
 
 ### 3.1 Virtualized Viewport Engine (100k+ Files at 60–120 FPS)
 Standard Iced `column!`/`scrollable` creates widgets for every entry, degrading past ~5,000 items. QuickFM will implement custom **`VirtualList`** and **`VirtualGrid`** viewports that compute `[first_visible..last_visible]` from scroll offset + viewport height + overscan buffer, instantiating only ~40–100 widgets regardless of whether a directory has 50 files or 250,000 files.
@@ -202,8 +202,8 @@ QuickFM strictly respects the XDG Base Directory Specification and interoperates
 | Named profiles | `~/.config/quickfm/profiles/<name>/config.toml` | Selected via `quickfm --profile=<name>` |
 | Keybindings | `~/.config/quickfm/keybindings.toml` | Overrides + `keymap = "default" \| "vim"` |
 | Custom actions (TOML) | `~/.config/quickfm/actions.toml` | MIME/glob filters + shell command templates |
-| Custom actions (PCManFM) | `~/.local/share/file-manager/actions/*.desktop` | Direct compatibility with existing PCManFM actions |
-| Bookmarks | `~/.config/gtk-3.0/bookmarks` | Shared read/write with GTK dialogs & PCManFM |
+| Custom actions (DES-EMA) | `~/.local/share/file-manager/actions/*.desktop` | Direct compatibility with standard DES-EMA `.desktop` actions |
+| Bookmarks | `~/.config/gtk-3.0/bookmarks` | Shared read/write with GTK file dialogs & Freedesktop apps |
 | File templates | `~/Templates` (via XDG `TEMPLATES`) | Populates *Create New* context menu |
 | Persistent state | `~/.local/state/quickfm/` | Open sessions/workspaces, per-folder view settings, frecency DB |
 | Thumbnail cache | `~/.cache/thumbnails/{normal,large}/` | Shared XDG Thumbnail Managing Standard cache |
@@ -247,12 +247,12 @@ QuickFM strictly respects the XDG Base Directory Specification and interoperates
 ---
 
 ### Phase 2 — Virtualized Views, Icons, Thumbnails & Desktop Look (`v0.3`)
-**Goal:** Achieve PCManFM's visual polish and 100k-file speed.
+**Goal:** Achieve flagship desktop visual polish and 100k-file speed.
 
 - **Virtualized Iced Viewports (`crates/quickfm/src/widgets/virtual_view.rs`):**
   - `VirtualList` (Detailed List) and `VirtualGrid` (Icon / Compact / Thumbnail views) rendering only visible items + small overscan buffer.
   - Rubber-band marquee drag-selection across items.
-- **All 4 Classic PCManFM View Modes:**
+- **All 4 Core View Modes:**
   - Icon View (`Ctrl+1`), Compact View (`Ctrl+2`), Thumbnail View (`Ctrl+3`), Detailed List (`Ctrl+4`) with resizable/toggleable columns (`Name`, `Size`, `Type`, `Modified`, `Permissions`, `Owner`).
 - **Breadcrumb + Editable Location Bar (`Ctrl+L`):**
   - Clickable path segment buttons that switch to an auto-completing path text input on `Ctrl+L` or empty-area click.
@@ -305,7 +305,7 @@ QuickFM strictly respects the XDG Base Directory Specification and interoperates
 ---
 
 ### Phase 5 — Power Tools, Properties, Custom Actions & Dev Badges (`v0.6`)
-**Goal:** Match and exceed PCManFM's power-user utilities without bloating the core UI.
+**Goal:** Deliver comprehensive power-user utilities without bloating the core UI.
 
 - **Interactive Bulk Rename Studio:**
   - Multi-rule pipeline (Find/Replace + Regex capture groups, Sequential Counter, Case transform, Trim/Insert, Date/EXIF tokens) with live Before → After diff table, collision detection, and atomic rollback.
@@ -315,7 +315,7 @@ QuickFM strictly respects the XDG Base Directory Specification and interoperates
   - Open With tab (view/set default MIME application).
   - Checksums tab (async `BLAKE3`, `SHA-256`, `MD5` with verify-against-clipboard).
 - **Custom Actions:**
-  - Load PCManFM/DES-EMA actions from `~/.local/share/file-manager/actions/*.desktop` plus clean `~/.config/quickfm/actions.toml` definitions with MIME/selection filters.
+  - Load DES-EMA `.desktop` actions from `~/.local/share/file-manager/actions/*.desktop` plus clean `~/.config/quickfm/actions.toml` definitions with MIME/selection filters.
 - **Developer Ergonomics:**
   - Non-blocking Git branch pill & file status badges (modified/staged/untracked/ignored) when inside a repository.
   - *Select by Pattern* (`Ctrl+S`) and *Invert Selection*.
@@ -344,7 +344,7 @@ QuickFM strictly respects the XDG Base Directory Specification and interoperates
 ---
 
 ### Phase 7 — Utilities, Daemon/IPC, Profiles & Optional Terminal (`v0.8`)
-**Goal:** Complete the power-user toolkit and PCManFM's CLI/daemon workflow.
+**Goal:** Complete the power-user toolkit and single-instance CLI/daemon workflow.
 
 - **Built-In Disk Usage Analyzer:** Async recursive folder size bars & interactive treemap overlay to find large files/folders instantly.
 - **Fast Duplicate Finder:** 3-stage pipeline (size grouping → edge-byte hash → full `BLAKE3` verification) with safe bulk selection (*keep newest/oldest/shortest path*).

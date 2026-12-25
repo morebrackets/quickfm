@@ -1,0 +1,25 @@
+[package]
+name = "quickfm-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Linux desktop integration for QuickFM (XDG MIME, icons, .desktop, bookmarks, UDisks2, D-Bus)"
+
+[dependencies]
+dirs.workspace = true
+quickfm-core = { path = "../quickfm-core" }
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+freedesktop-desktop-entry.workspace = true
+freedesktop-icons.workspace = true
+rustix.workspace = true
+xdg-mime.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+udisks2.workspace = true
+zbus.workspace = true

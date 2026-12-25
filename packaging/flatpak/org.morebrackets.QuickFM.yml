@@ -1,0 +1,33 @@
+id: org.morebrackets.QuickFM
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: quickfm
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --filesystem=host
+  - --talk-name=org.freedesktop.UDisks2
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --own-name=org.freedesktop.FileManager1
+modules:
+  - name: quickfm
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/quickfm/cargo
+    build-commands:
+      - cargo build --release --offline -p quickfm
+      - install -Dm755 target/release/quickfm /app/bin/quickfm
+      - install -Dm644 packaging/org.morebrackets.QuickFM.desktop /app/share/applications/org.morebrackets.QuickFM.desktop
+      - install -Dm644 packaging/org.morebrackets.QuickFM.svg /app/share/icons/hicolor/scalable/apps/org.morebrackets.QuickFM.svg
+      - install -Dm644 packaging/org.morebrackets.QuickFM.metainfo.xml /app/share/metainfo/org.morebrackets.QuickFM.metainfo.xml
+      - install -Dm644 packaging/quickfm.1 /app/share/man/man1/quickfm.1
+    sources:
+      - type: dir
+        path: ../..

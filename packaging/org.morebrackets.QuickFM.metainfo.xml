@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.morebrackets.QuickFM</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Unlicense</project_license>
+  <name>QuickFM</name>
+  <summary>Modern, blazing-fast Rust desktop file manager</summary>
+  <description>
+    <p>
+      QuickFM is a clean-room Rust desktop file manager built with Iced that
+      combines instant startup, zero-delay hover prefetching, and low memory
+      discipline with a refined modern interface and power-user workflows.
+    </p>
+    <ul>
+      <li>Virtualized list and grid views scaling smoothly to 100,000+ files</li>
+      <li>Dual-pane split view, multi-tab browsing, Miller columns, and lazy Directory Tree</li>
+      <li>Async job engine with pause/resume/cancel, smart conflict compare, and Undo/Redo</li>
+      <li>Command Palette, Frecency Jump, parallel Find Files, and Quick Look previews</li>
+      <li>Bulk Rename Studio, Properties with BLAKE3/SHA-256/MD5 checksums, and Git status badges</li>
+      <li>Native ZIP/TAR/ZST archive browsing, browsable Trash, pure-Rust SFTP, and UDisks2 drives</li>
+      <li>Built-in Disk Usage Analyzer (treemap) and 3-stage BLAKE3 Duplicate Finder</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">org.morebrackets.QuickFM.desktop</launchable>
+  <url type="homepage">https://github.com/morebrackets/quickfm</url>
+  <url type="bugtracker">https://github.com/morebrackets/quickfm/issues</url>
+  <provides>
+    <binary>quickfm</binary>
+    <dbus type="user">org.freedesktop.FileManager1</dbus>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>FileManager</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-24">
+      <description>
+        <p>QuickFM 1.0.0 release with a modern COSMIC/Adwaita-inspired UI and full power-user workflow suite.</p>
+      </description>
+    </release>
+  </releases>
+</component>

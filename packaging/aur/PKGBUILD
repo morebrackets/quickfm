@@ -1,0 +1,34 @@
+# Maintainer: morebrackets <https://github.com/morebrackets/quickfm>
+pkgname=quickfm
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Modern, clean-room, blazing-fast Rust desktop file manager"
+arch=('x86_64' 'aarch64')
+url="https://github.com/morebrackets/quickfm"
+license=('Unlicense')
+depends=('gcc-libs' 'dbus')
+makedepends=('cargo')
+optdepends=(
+    'udisks2: removable drive mounting and ejection'
+    'gvfs: SMB, WebDAV, and MTP FUSE mounts'
+    'p7zip: external extraction fallback for .7z archives'
+)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo build --frozen --release -p quickfm
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    install -Dm755 target/release/quickfm "$pkgdir/usr/bin/quickfm"
+    install -Dm644 packaging/org.morebrackets.QuickFM.desktop "$pkgdir/usr/share/applications/org.morebrackets.QuickFM.desktop"
+    install -Dm644 packaging/org.morebrackets.QuickFM.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/org.morebrackets.QuickFM.svg"
+    install -Dm644 packaging/org.morebrackets.QuickFM.metainfo.xml "$pkgdir/usr/share/metainfo/org.morebrackets.QuickFM.metainfo.xml"
+    install -Dm644 packaging/quickfm.1 "$pkgdir/usr/share/man/man1/quickfm.1"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

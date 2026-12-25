@@ -1,0 +1,24 @@
+[package]
+name = "quickfm-vfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Unified async Virtual File System for QuickFM (Local, Archive, Trash, SFTP, GVfs)"
+
+[features]
+default = ["sftp"]
+sftp = ["dep:russh", "dep:russh-sftp"]
+
+[dependencies]
+async-trait.workspace = true
+flate2.workspace = true
+quickfm-core = { path = "../quickfm-core" }
+russh = { workspace = true, optional = true }
+russh-sftp = { workspace = true, optional = true }
+tar.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+trash.workspace = true
+zip.workspace = true
+zstd.workspace = true

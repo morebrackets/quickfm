@@ -1,0 +1,13 @@
+Package: quickfm
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: amd64
+Depends: libc6, libdbus-1-3
+Recommends: udisks2, gvfs
+Maintainer: morebrackets <https://github.com/morebrackets/quickfm>
+Homepage: https://github.com/morebrackets/quickfm
+Description: Modern, clean-room, blazing-fast Rust desktop file manager
+ Built with Iced 0.14 and a platform-agnostic Rust core featuring virtualized
+ 100k-file views, dual-pane mode, Miller columns, Command Palette, Quick Look,
+ Bulk Rename Studio, native archive VFS, Disk Usage Analyzer, and Duplicate Finder.

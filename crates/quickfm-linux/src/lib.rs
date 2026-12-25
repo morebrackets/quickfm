@@ -1,0 +1,30 @@
+pub mod actions;
+pub mod apps;
+pub mod bookmarks;
+pub mod dbus_fm1;
+pub mod icons;
+pub mod mime;
+pub mod portal;
+pub mod udisks;
+
+pub use actions::{
+    CustomAction, expand_action_command, load_custom_actions, load_desktop_actions_in,
+    matching_actions, parse_des_ema_desktop_action, parse_toml_actions, run_custom_action,
+};
+pub use apps::{
+    DesktopApp, apps_for_mime, default_app_for_mime, discover_desktop_apps, expand_desktop_exec,
+    launch_desktop_app, set_default_app_for_mime,
+};
+pub use bookmarks::{
+    Bookmark, format_gtk_bookmarks, gtk_bookmarks_path, load_gtk_bookmarks, parse_gtk_bookmarks,
+    rename_bookmark, save_gtk_bookmarks, save_gtk_bookmarks_to, toggle_bookmark,
+};
+pub use dbus_fm1::{FileManager1Request, decode_uri_list, serve_file_manager1};
+pub use icons::{IconResolver, ResolvedIcon, detect_icon_theme};
+pub use mime::{MimeDatabase, is_archive_path, is_image_path};
+pub use portal::{PortalAppearance, query_portal_appearance};
+pub use udisks::{
+    VolumeDevice, discover_network_and_fstab_volumes, eject_drive, filesystem_space,
+    list_network_and_fstab_volumes_sync, list_volumes, mount_volume, should_ignore_volume,
+    unmount_volume,
+};

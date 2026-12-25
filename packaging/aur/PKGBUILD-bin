@@ -1,0 +1,22 @@
+# Maintainer: morebrackets <https://github.com/morebrackets/quickfm>
+pkgname=quickfm-bin
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Modern, clean-room, blazing-fast Rust desktop file manager (prebuilt binary)"
+arch=('x86_64')
+url="https://github.com/morebrackets/quickfm"
+license=('Unlicense')
+provides=('quickfm')
+conflicts=('quickfm')
+depends=('gcc-libs' 'dbus')
+source=("$url/releases/download/v$pkgver/quickfm-v$pkgver-x86_64-unknown-linux-gnu.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    install -Dm755 quickfm "$pkgdir/usr/bin/quickfm"
+    install -Dm644 org.morebrackets.QuickFM.desktop "$pkgdir/usr/share/applications/org.morebrackets.QuickFM.desktop"
+    install -Dm644 org.morebrackets.QuickFM.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/org.morebrackets.QuickFM.svg"
+    install -Dm644 org.morebrackets.QuickFM.metainfo.xml "$pkgdir/usr/share/metainfo/org.morebrackets.QuickFM.metainfo.xml"
+    install -Dm644 quickfm.1 "$pkgdir/usr/share/man/man1/quickfm.1"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

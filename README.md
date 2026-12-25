@@ -1,50 +1,70 @@
 # QuickFM
 
-A modern, clean-room, lightweight Rust file manager inspired by [PCManFM](https://github.com/lxde/pcmanfm).
+A modern, clean-room, blazing-fast Rust file manager with a refined COSMIC/Adwaita-inspired desktop UI, zero-delay hover directory prefetching, and power-user workflows.
 
-Built with [Iced](https://iced.rs/) and a platform-agnostic Rust core (`quickfm-core`), targeting Linux first with portability to macOS and Windows in mind.
+Built with [Iced 0.14](https://iced.rs/) (pure Rust, GPU-accelerated `wgpu` + `tiny-skia` software fallback, native Wayland & X11) and strictly separated platform-agnostic core crates.
 
-## Design Goals
+## Highlights
 
-- **Instant & lightweight:** Fast startup, low memory footprint, zero Electron/WebView overhead.
-- **Never blocks the UI:** All directory reads and filesystem operations run asynchronously off the UI thread.
-- **Classic desktop ergonomics:** Places sidebar, mounted volumes, tabs, editable path bar, sortable columns, and keyboard shortcuts.
-- **Clean-room architecture:** Strict split between `quickfm-core` (filesystem, sorting, history, places, jobs) and `quickfm` (Iced GUI).
+- **Virtualized 100k+ File Viewport:** Custom `VirtualList` and `VirtualGrid` viewports with rubber-band marquee selection instantiate only visible widgets.
+- **All 5 View Modes:** Icon (`Ctrl+1`), Compact (`Ctrl+2`), Thumbnail (`Ctrl+3`), Detailed List (`Ctrl+4` with toggleable Type/Permissions/Owner columns and grouping), and Miller Columns (`Ctrl+5`).
+- **Dual-Pane & Power Navigation:** Dual-pane split (`F3`, H/V toggle, `Tab` focus switch, Commander `F5` copy / `F6` move), multi-tab browsing with pinned tabs & reopen closed (`Ctrl+Shift+T`), saved named workspaces, Places + GTK Bookmarks + lazy Directory Tree sidebar (`F9`), live debounced `notify` 9.0 watching, and optional Vim keybindings.
+- **Transactional File Operations:** Non-blocking job queue with pause/resume/cancel, speed/ETA, smart conflict compare modal, `~/Templates` integration, freedesktop clipboard (`x-special/gnome-copied-files` + `text/uri-list`), inline smart rename (`F2`), and Undo/Redo journal (`Ctrl+Z` / `Ctrl+Shift+Z`).
+- **Instant Search, Command Palette & Quick Look:** Live `nucleo-matcher` fuzzy/glob/regex filter (`Ctrl+F`), parallel `ignore` + content regex Find Files (`Ctrl+Shift+F`), Command Palette (`Ctrl+Shift+P`), zoxide-style Frecency Jump (`Ctrl+P`), Quick Look (`Space` with EXIF images, `syntect` highlighting, archive peek), and toggleable Inspector pane (`Ctrl+I`).
+- **Power Utilities:** Interactive Bulk Rename Studio (regex capture groups, counters, case styles, date tokens, live diff & atomic rollback), 4-tab Properties modal (`Alt+Enter` with async recursive size, Unix `rwx`/octal chmod, Open With default MIME app, and BLAKE3/SHA-256/MD5 checksum verification), DES-EMA `.desktop` & TOML custom actions, async Git branch & file status badges, Disk Usage Analyzer with treemap canvas, and 3-stage BLAKE3 Duplicate Finder.
+- **Unified Async VFS & Desktop Integration:** Native ZIP/TAR/TAR.GZ/TAR.ZST browsing, extraction & compression, browsable `trash:///`, pure-Rust `sftp://` (`~/.ssh/config` + SSH agent), Linux GVfs/FUSE bridge (`smb://`, `dav://`), UDisks2 drive mount/unmount/eject with free-space bars, `org.freedesktop.FileManager1` D-Bus service, `xdg-desktop-portal` theme sync, single-instance Unix-socket IPC (`--daemon-mode`, `--new-win`, `--profile`, `--find-files`), 6 built-in + custom TOML theme packs, and optional embedded PTY terminal drawer (`--features terminal`).
 
 ## Workspace Layout
 
 ```text
 crates/
-├── quickfm-core/   # Platform-agnostic file management engine (no GUI dependencies)
-└── quickfm/        # Iced desktop GUI application
+├── quickfm-core/     # Entry, natural sort, selection, jobs, undo, config, bulk rename, properties, git, vim, watcher, IPC, platform adapters
+├── quickfm-vfs/      # Unified Location & VfsProvider (Local, Archive ZIP/TAR/ZST, Trash, pure-Rust SFTP, GVfs)
+├── quickfm-search/   # nucleo fuzzy filter, parallel ignore/regex search, frecency index, disk usage analyzer, 3-stage BLAKE3 dedup
+├── quickfm-preview/  # Bounded XDG thumbnail pool + Quick Look (EXIF images, syntect code, archive peek)
+├── quickfm-linux/    # XDG MIME, Freedesktop icon themes, .desktop Open With & custom actions, GTK bookmarks, UDisks2, FileManager1, Portal
+└── quickfm/          # Iced 0.14 desktop GUI binary (optional `--features gpu,sftp,terminal`)
+packaging/            # .desktop, SVG icon, AppStream metainfo, man page, AUR, Flatpak, .deb, .rpm
 ```
-
-See [master-plan.md](master-plan.md) for the full PCManFM feature parity matrix, modern capabilities, and v0.1–v1.0 roadmap, and [ARCHITECTURE.md](ARCHITECTURE.md) for the high-level architecture summary.
 
 ## Getting Started
 
 ```bash
-cargo run
+# Default release build (GPU-accelerated wgpu + tiny-skia fallback)
+cargo run --release
+
+# Enable optional pure-Rust SFTP or embedded PTY terminal drawer
+cargo run --release --features sftp,terminal
+# Or enable everything:
+cargo run --release --all-features
+
+# Minimal software-only build (tiny-skia only, no wgpu)
+cargo run --release --no-default-features
+
+# Run all workspace tests & Clippy checks
+cargo test --workspace --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 
-Run tests:
-
-```bash
-cargo test
-```
-
-## Keyboard Shortcuts (v0.1)
+## Key Shortcuts
 
 | Shortcut | Action |
 |---|---|
-| `Alt+Left` | Back |
-| `Alt+Right` | Forward |
-| `Alt+Up` | Parent directory |
-| `F5` | Refresh current directory |
-| `Ctrl+H` | Toggle hidden files |
-| `Ctrl+T` | Open new tab |
-| `Ctrl+W` | Close active tab |
-| `Escape` | Clear filter / selection |
+| `Alt+Left` / `Alt+Right` / `Alt+Up` | Back / Forward / Parent directory |
+| `Ctrl+1` .. `Ctrl+5` | Icon / Compact / Thumbnail / List / Miller Columns |
+| `Ctrl+L` | Edit path / URI bar with `Tab` auto-complete |
+| `F3` / `Shift+F3` / `Tab` | Toggle Dual-Pane / H-V Split / Switch active pane |
+| `F5` / `F6` | Cross-pane Copy / Move (`F5` refreshes single-pane; `Ctrl+R` refreshes) |
+| `F9` | Toggle sidebar (Places + Bookmarks / Directory Tree) |
+| `Ctrl+Shift+P` / `Ctrl+P` | Command Palette / Frecency Jump & Tab Switcher |
+| `Ctrl+F` / `Ctrl+Shift+F` | Focus fuzzy filter / Parallel recursive Find Files |
+| `Space` / `Ctrl+I` / `Alt+Enter` | Quick Look / Toggle Inspector / Properties & Checksums |
+| `F2` / `F4` / `` Ctrl+` `` | Inline Smart Rename / External Terminal / Embedded PTY Drawer |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / Cut / Paste (Freedesktop URI-list compatible) |
+| `Delete` / `Shift+Delete` | Move to Trash / Permanent Delete |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / Redo |
+| `Ctrl+T` / `Ctrl+W` / `Ctrl+Shift+T` | New Tab / Close Tab / Reopen Closed Tab |
+| `Ctrl+H` / `Ctrl+D` / `Ctrl+S` | Toggle Hidden / Bookmark Folder / Select by Pattern |
 
 ## License
 

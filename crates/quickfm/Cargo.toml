@@ -5,10 +5,41 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description.workspace = true
+readme = "../../README.md"
+keywords = ["file-manager", "iced", "desktop", "linux", "explorer"]
+categories = ["filesystem", "gui"]
+
+[package.metadata.deb]
+maintainer = "morebrackets <https://github.com/morebrackets/quickfm>"
+section = "utils"
+assets = [
+    ["target/release/quickfm", "usr/bin/", "755"],
+    ["../../packaging/org.morebrackets.QuickFM.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/org.morebrackets.QuickFM.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["../../packaging/org.morebrackets.QuickFM.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../packaging/quickfm.1", "usr/share/man/man1/", "644"],
+]
+
+[features]
+default = ["gpu"]
+gpu = ["iced/wgpu"]
+sftp = ["quickfm-vfs/sftp"]
+terminal = ["dep:portable-pty"]
 
 [dependencies]
+chrono.workspace = true
+clap.workspace = true
 dirs.workspace = true
+humansize.workspace = true
 iced.workspace = true
+natord.workspace = true
 open.workspace = true
+portable-pty = { workspace = true, optional = true }
 quickfm-core = { path = "../quickfm-core" }
+quickfm-linux = { path = "../quickfm-linux" }
+quickfm-preview = { path = "../quickfm-preview" }
+quickfm-search = { path = "../quickfm-search" }
+quickfm-vfs = { path = "../quickfm-vfs", default-features = false }
+serde.workspace = true
 tokio.workspace = true
+toml.workspace = true
