@@ -7,6 +7,7 @@ use crate::themes::{ThemePack, load_all_themes, resolve_theme};
 use crate::tools::{BulkRenameModalState, PropertiesModalState, PropertiesTab};
 use crate::tree::{DirectoryTreeState, MillerColumn, load_miller_chain, load_subdirectories};
 use crate::utilities::{DiskAnalyzerState, DuplicatesModalState};
+use crate::wayland_activation;
 use crate::widgets::virtual_view::{
     MarqueeSelection, VIRTUALIZE_GRID_THRESHOLD, VIRTUALIZE_LIST_THRESHOLD, VirtualViewport,
     marquee_hit_grid, marquee_hit_list, visible_grid_slice, visible_list_range,
@@ -98,6 +99,7 @@ pub struct LaunchOptions {
     pub open_find_files: bool,
     pub daemon_mode: bool,
     pub chooser: Option<(ChooserRequest, PathBuf)>,
+    pub activation_token: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -223,6 +225,7 @@ pub enum Message {
     TerminalInputChanged(String),
     TerminalSubmit,
     IpcReceived(IpcCommand),
+    WindowOpened(window::Id),
     NavigateTo(PathBuf),
     GoBack,
     GoForward,
@@ -704,7 +707,12 @@ impl Tab {
         view_mode: ViewMode,
         thumbnails_enabled: bool,
     ) -> bool {
-        if !thumbnails_enabled || !matches!(view_mode, ViewMode::Thumbnail | ViewMode::Icon) {
+        if !thumbnails_enabled
+            || !matches!(
+                view_mode,
+                ViewMode::Thumbnail | ViewMode::Icon | ViewMode::Compact
+            )
+        {
             return false;
         }
         self.visible_indices.iter().any(|&i| {
@@ -801,6 +809,7 @@ pub struct QuickFm {
     modifiers: Modifiers,
     cursor_pos: Point,
     last_click: Option<(PathBuf, Instant)>,
+    pending_activation_token: Option<String>,
 }
 
 impl QuickFm {
@@ -994,6 +1003,7 @@ impl QuickFm {
             modifiers: Modifiers::empty(),
             cursor_pos: Point::new(260.0, 160.0),
             last_click: None,
+            pending_activation_token: launch.activation_token,
         };
 
         if let Some(init_dir) = app.active_tab().location.as_local().map(Path::to_path_buf) {
@@ -1027,9 +1037,24 @@ impl QuickFm {
         } else {
             Task::none()
         };
+        let activate_startup = if app.pending_activation_token.is_some() {
+            window::oldest().then(|id| {
+                id.map(|id| Task::done(Message::WindowOpened(id)))
+                    .unwrap_or_else(Task::none)
+            })
+        } else {
+            Task::none()
+        };
         (
             app,
-            Task::batch([load_tabs, load_apps, load_vols, load_portal, focus_chooser]),
+            Task::batch([
+                load_tabs,
+                load_apps,
+                load_vols,
+                load_portal,
+                focus_chooser,
+                activate_startup,
+            ]),
         )
     }
 
@@ -1106,7 +1131,7 @@ impl QuickFm {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let events = event::listen_with(|evt, status, _id| match evt {
+        let events = event::listen_with(|evt, status, id| match evt {
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
                 Some(Message::ModifiersChanged(m))
             }
@@ -1120,6 +1145,7 @@ impl QuickFm {
             Event::Mouse(mouse::Event::ButtonPressed(
                 mouse::Button::Forward | mouse::Button::Other(9),
             )) => Some(Message::GoForward),
+            Event::Window(window::Event::Opened { .. }) => Some(Message::WindowOpened(id)),
             Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(size)),
             Event::Window(window::Event::FileDropped(path)) => {
                 Some(Message::ExternalFileDropped(path))
@@ -2360,47 +2386,14 @@ impl QuickFm {
                 Task::none()
             }
 
-            Message::IpcReceived(cmd) => match cmd {
-                IpcCommand::OpenPaths(paths) => {
-                    let mut tasks = Vec::new();
-                    for raw in paths {
-                        match Location::parse(&raw.to_string_lossy()) {
-                            Location::Local(p) if p.is_dir() => {
-                                tasks.push(self.open_tab_in_pane(self.active_pane, p));
-                            }
-                            Location::Local(p) => {
-                                if let Some(parent) = p.parent().map(Path::to_path_buf) {
-                                    tasks.push(self.open_tab_in_pane(self.active_pane, parent));
-                                    self.active_tab_mut().selection.click(p);
-                                }
-                            }
-                            virtual_loc => {
-                                if matches!(virtual_loc, Location::Trash) {
-                                    unstick_ubuntu_dock_trash_async();
-                                }
-                                tasks.push(
-                                    self.open_location_tab_in_pane(self.active_pane, virtual_loc),
-                                );
-                            }
-                        }
-                    }
-                    tasks.push(focus_main_window());
-                    Task::batch(tasks)
+            Message::WindowOpened(id) => {
+                if let Some(token) = self.pending_activation_token.take() {
+                    return activate_window_by_id(id, token);
                 }
-                IpcCommand::FindFiles(root) => {
-                    let nav = if root.is_dir() {
-                        self.open_tab_in_pane(self.active_pane, root)
-                    } else {
-                        Task::none()
-                    };
-                    let open = self.update(Message::OpenFindFilesModal);
-                    Task::batch([nav, open, focus_main_window()])
-                }
-                IpcCommand::FocusWindow => {
-                    self.status_notice = Some("Focused existing QuickFM instance".to_string());
-                    focus_main_window()
-                }
-            },
+                Task::none()
+            }
+
+            Message::IpcReceived(cmd) => self.handle_ipc_command(cmd, None),
 
             Message::ModifiersChanged(m) => {
                 self.modifiers = m;
@@ -2521,7 +2514,18 @@ impl QuickFm {
 
             Message::WindowResized(size) => {
                 self.window_size = size;
-                Task::none()
+                let sidebar_w = if self.config.sidebar_visible {
+                    self.config.sidebar_width
+                } else {
+                    0.0
+                };
+                let est_w =
+                    ((size.width - sidebar_w) / if self.dual_pane { 2.0 } else { 1.0 }).max(240.0);
+                let est_h = (size.height - 130.0).max(240.0);
+                let tab = self.active_tab_mut();
+                tab.viewport.width = est_w;
+                tab.viewport.height = est_h;
+                self.schedule_visible_thumbnails()
             }
 
             Message::ViewportScrolled(pane_idx, vp) => {
@@ -3704,6 +3708,9 @@ impl QuickFm {
                     Ok(png) => self.assets.insert_thumbnail(path, png),
                     Err(_) => self.assets.mark_thumbnail_failed(path),
                 }
+                if self.assets.thumbnails_in_flight.len() <= 4 {
+                    return self.schedule_visible_thumbnails();
+                }
                 Task::none()
             }
 
@@ -4288,7 +4295,10 @@ impl QuickFm {
 
     fn schedule_visible_thumbnails(&mut self) -> Task<Message> {
         if !self.config.thumbnails_enabled
-            || !matches!(self.view_mode, ViewMode::Thumbnail | ViewMode::Icon)
+            || !matches!(
+                self.view_mode,
+                ViewMode::Thumbnail | ViewMode::Icon | ViewMode::DetailedList | ViewMode::Compact
+            )
         {
             return Task::none();
         }
@@ -4299,22 +4309,64 @@ impl QuickFm {
             return Task::none();
         }
 
-        let (cw, ch, sp) = match self.view_mode {
-            ViewMode::Thumbnail => (162.0, 172.0, 10.0),
-            ViewMode::Icon => (116.0, 108.0, 8.0),
-            _ => return Task::none(),
+        let sidebar_w = if self.config.sidebar_visible {
+            self.config.sidebar_width
+        } else {
+            0.0
         };
-        let slice = visible_grid_slice(
-            visible.len(),
-            cw,
-            ch,
-            sp,
-            tab.viewport.scroll_y,
-            tab.viewport.width,
-            tab.viewport.height,
-            2,
-        );
-        let range = slice.item_range(visible.len());
+        let est_w = ((self.window_size.width - sidebar_w) / if self.dual_pane { 2.0 } else { 1.0 })
+            .max(240.0);
+        let est_h = (self.window_size.height - 130.0).max(240.0);
+        let vp_w = if tab.viewport.scroll_y == 0.0 {
+            tab.viewport.width.max(est_w)
+        } else {
+            tab.viewport.width
+        };
+        let vp_h = if tab.viewport.scroll_y == 0.0 {
+            tab.viewport.height.max(est_h)
+        } else {
+            tab.viewport.height
+        };
+
+        let range = match self.view_mode {
+            ViewMode::Thumbnail => visible_grid_slice(
+                visible.len(),
+                162.0,
+                172.0,
+                10.0,
+                tab.viewport.scroll_y,
+                vp_w,
+                vp_h,
+                3,
+            )
+            .item_range(visible.len()),
+            ViewMode::Icon => visible_grid_slice(
+                visible.len(),
+                116.0,
+                108.0,
+                8.0,
+                tab.viewport.scroll_y,
+                vp_w,
+                vp_h,
+                4,
+            )
+            .item_range(visible.len()),
+            ViewMode::Compact => visible_grid_slice(
+                visible.len(),
+                216.0,
+                34.0,
+                6.0,
+                tab.viewport.scroll_y,
+                vp_w,
+                vp_h,
+                6,
+            )
+            .item_range(visible.len()),
+            ViewMode::DetailedList => {
+                visible_list_range(visible.len(), 35.0, tab.viewport.scroll_y, vp_h, 16)
+            }
+            ViewMode::MillerColumns => return Task::none(),
+        };
 
         let mut candidates = Vec::new();
         for entry in &visible[range] {
@@ -4323,6 +4375,22 @@ impl QuickFm {
                 && self.assets.needs_thumbnail(&entry.path)
             {
                 candidates.push(entry.path.clone());
+            }
+        }
+
+        // For small/medium folders, warm the remaining off-screen images after the visible window
+        // so scrolling is instant without waiting for scroll events.
+        if candidates.is_empty() && visible.len() <= 200 {
+            for entry in &visible {
+                if !entry.is_directory()
+                    && is_image_path(&entry.path)
+                    && self.assets.needs_thumbnail(&entry.path)
+                {
+                    candidates.push(entry.path.clone());
+                    if candidates.len() >= 16 {
+                        break;
+                    }
+                }
             }
         }
 
@@ -4467,6 +4535,54 @@ impl QuickFm {
         self.persist_session();
         self.sync_watched_dirs();
         self.reload_tab(p, new_idx, false)
+    }
+
+    fn handle_ipc_command(&mut self, cmd: IpcCommand, token: Option<String>) -> Task<Message> {
+        match cmd {
+            IpcCommand::WithToken {
+                token: wrapped_token,
+                command,
+            } => self.handle_ipc_command(*command, Some(wrapped_token)),
+            IpcCommand::OpenPaths(paths) => {
+                let mut tasks = Vec::new();
+                for raw in paths {
+                    match Location::parse(&raw.to_string_lossy()) {
+                        Location::Local(p) if p.is_dir() => {
+                            tasks.push(self.open_tab_in_pane(self.active_pane, p));
+                        }
+                        Location::Local(p) => {
+                            if let Some(parent) = p.parent().map(Path::to_path_buf) {
+                                tasks.push(self.open_tab_in_pane(self.active_pane, parent));
+                                self.active_tab_mut().selection.click(p);
+                            }
+                        }
+                        virtual_loc => {
+                            if matches!(virtual_loc, Location::Trash) {
+                                unstick_ubuntu_dock_trash_async();
+                            }
+                            tasks.push(
+                                self.open_location_tab_in_pane(self.active_pane, virtual_loc),
+                            );
+                        }
+                    }
+                }
+                tasks.push(focus_window_with_token(token));
+                Task::batch(tasks)
+            }
+            IpcCommand::FindFiles(root) => {
+                let nav = if root.is_dir() {
+                    self.open_tab_in_pane(self.active_pane, root)
+                } else {
+                    Task::none()
+                };
+                let open = self.update(Message::OpenFindFilesModal);
+                Task::batch([nav, open, focus_window_with_token(token)])
+            }
+            IpcCommand::FocusWindow => {
+                self.status_notice = Some("Focused existing QuickFM instance".to_string());
+                focus_window_with_token(token)
+            }
+        }
     }
 
     fn activate_path(&mut self, path: PathBuf) -> Task<Message> {
@@ -5196,6 +5312,24 @@ fn friendly_type_label(mime: &str, is_dir: bool) -> String {
 
 fn focus_main_window() -> Task<Message> {
     window::oldest().then(|id| id.map(window::gain_focus).unwrap_or_else(Task::none))
+}
+
+fn activate_window_by_id(id: window::Id, token: String) -> Task<Message> {
+    let activate = window::run(id, move |win| {
+        let _ = wayland_activation::activate_window_with_token(win, &token);
+    })
+    .discard();
+    Task::batch([activate, window::gain_focus(id)])
+}
+
+fn focus_window_with_token(token: Option<String>) -> Task<Message> {
+    match token {
+        Some(tok) => window::oldest().then(move |id| match id {
+            Some(win_id) => activate_window_by_id(win_id, tok.clone()),
+            None => Task::none(),
+        }),
+        None => focus_main_window(),
+    }
 }
 
 fn directory_permission_denied(path: &Path) -> bool {

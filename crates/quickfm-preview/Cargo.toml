@@ -12,6 +12,7 @@ flate2.workspace = true
 image.workspace = true
 md-5.workspace = true
 quickfm-core = { path = "../quickfm-core" }
+resvg.workspace = true
 syntect.workspace = true
 tar.workspace = true
 thiserror.workspace = true

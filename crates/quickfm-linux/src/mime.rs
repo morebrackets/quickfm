@@ -87,7 +87,7 @@ pub fn is_image_path(path: &Path) -> bool {
     };
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "tif" | "tiff"
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "svgz" | "bmp" | "ico" | "tif" | "tiff"
     )
 }
 
@@ -130,6 +130,7 @@ fn fallback_mime_by_ext(path: &Path) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
+        "svgz" => "image/svg+xml-compressed",
         "bmp" => "image/bmp",
         "ico" => "image/x-icon",
         "tif" | "tiff" => "image/tiff",
@@ -168,6 +169,9 @@ mod tests {
                 .contains("image/png")
         );
         assert!(is_image_path(Path::new("photo.JPG")));
+        assert!(is_image_path(Path::new("vector.svg")));
+        assert!(is_image_path(Path::new("vector.svgz")));
+        assert!(is_image_path(Path::new("banner.webp")));
         assert!(is_archive_path(Path::new("backup.tar.zst")));
 
         let icons = db.icon_candidates("inode/directory", true);

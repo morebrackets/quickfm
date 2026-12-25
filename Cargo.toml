@@ -36,7 +36,7 @@ freedesktop-icons = "0.4"
 humansize = "2.1"
 iced = { version = "0.14", default-features = false, features = ["advanced", "canvas", "crisp", "image-without-codecs", "svg", "tiny-skia", "tokio", "wayland", "x11"] }
 ignore = "0.4"
-image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 md-5 = "0.11"
 natord = "1.0"
 notify = "9.0"
@@ -44,6 +44,7 @@ nucleo-matcher = "0.3"
 open = "5.4"
 portable-pty = "0.9"
 regex = "1.13"
+resvg = "0.45"
 russh = { version = "0.67", default-features = false, features = ["cipher-aes-ctr", "cipher-aes-gcm", "flate2", "kex-dh", "kex-ecdh", "key-ecdsa", "key-encryption", "key-rsa", "ring"] }
 russh-sftp = "4.0"
 rustix = { version = "1.1", features = ["fs"] }

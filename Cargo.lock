@@ -3687,6 +3687,9 @@ dependencies = [
  "serde",
  "tokio",
  "toml",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]
@@ -3737,6 +3740,7 @@ dependencies = [
  "image",
  "md-5",
  "quickfm-core",
+ "resvg",
  "syntect",
  "tar",
  "thiserror 2.0.24",

@@ -11,6 +11,7 @@ mod ui_icons;
 mod ui_theme;
 mod utilities;
 mod view;
+mod wayland_activation;
 mod widgets;
 
 use app::{LaunchOptions, QuickFm};
@@ -77,6 +78,7 @@ fn main() -> iced::Result {
     }
 
     install_launch_diagnostics(cli.profile.as_deref());
+    let activation_token = wayland_activation::env_activation_token();
 
     // Dedicated Open / Save File Chooser window invoked by the XDG portal backend
     if let (Some(req_path), Some(resp_path)) = (cli.chooser_request, cli.chooser_response) {
@@ -93,6 +95,7 @@ fn main() -> iced::Result {
             open_find_files: false,
             daemon_mode: false,
             chooser: Some((req, resp_path)),
+            activation_token,
         };
         return iced::application(
             move || QuickFm::boot_with_options(launch.clone()),
@@ -111,7 +114,7 @@ fn main() -> iced::Result {
     // Fast single-instance IPC forwarding (< 5 ms) unless --new-win or --daemon-mode is passed
     if !cli.new_win && !cli.daemon_mode {
         let sock = ipc_socket_path(cli.profile.as_deref());
-        let cmd = if cli.find_files {
+        let base_cmd = if cli.find_files {
             let root = resolved_paths
                 .first()
                 .cloned()
@@ -122,6 +125,13 @@ fn main() -> iced::Result {
             IpcCommand::OpenPaths(resolved_paths.clone())
         } else {
             IpcCommand::FocusWindow
+        };
+        let cmd = match activation_token.clone() {
+            Some(token) => IpcCommand::WithToken {
+                token,
+                command: Box::new(base_cmd),
+            },
+            None => base_cmd,
         };
 
         if try_send_ipc_command(&sock, &cmd) {
@@ -140,6 +150,7 @@ fn main() -> iced::Result {
         open_find_files: cli.find_files,
         daemon_mode: cli.daemon_mode,
         chooser: None,
+        activation_token,
     };
 
     let res = iced::application(
@@ -183,7 +194,13 @@ fn install_launch_diagnostics(profile: Option<&str>) {
     }
     let _ = std::fs::write(
         &log_path,
-        format!("pid={} args={:?}\n", std::process::id(), args),
+        format!(
+            "pid={} args={:?} xdg_activation_token={} desktop_startup_id={}\n",
+            std::process::id(),
+            args,
+            std::env::var_os("XDG_ACTIVATION_TOKEN").is_some(),
+            std::env::var_os("DESKTOP_STARTUP_ID").is_some(),
+        ),
     );
     let panic_path = log_path.clone();
     let prev_hook = std::panic::take_hook();

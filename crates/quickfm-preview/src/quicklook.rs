@@ -1,6 +1,6 @@
-use crate::thumbnail::PreviewError;
+use crate::thumbnail::{PreviewError, decode_raster_image, is_svg_path, render_svg_to_png};
 use flate2::read::GzDecoder;
-use image::{ImageDecoder, ImageFormat, ImageReader};
+use image::ImageFormat;
 use quickfm_core::format_unix_mode;
 use std::fs::File;
 use std::io::Read;
@@ -156,15 +156,17 @@ fn preview_directory(path: &Path) -> Result<PreviewBody, PreviewError> {
 }
 
 fn preview_image(path: &Path) -> Result<PreviewBody, PreviewError> {
-    let mut decoder = ImageReader::open(path)?
-        .with_guessed_format()?
-        .into_decoder()?;
-    let orientation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let color_info = format!("{:?}", decoder.color_type());
-    let mut img = image::DynamicImage::from_decoder(decoder)?;
-    img.apply_orientation(orientation);
+    if is_svg_path(path) {
+        let (png_bytes, _, _, orig_w, orig_h) = render_svg_to_png(path, MAX_PREVIEW_DIM)?;
+        return Ok(PreviewBody::Image {
+            png_bytes,
+            width: orig_w,
+            height: orig_h,
+            color_info: "SVG Vector".to_string(),
+        });
+    }
+
+    let (img, color_info) = decode_raster_image(path)?;
     let orig_w = img.width();
     let orig_h = img.height();
 
@@ -375,7 +377,17 @@ fn is_image_ext(path: &Path) -> bool {
         .is_some_and(|ext| {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff"
+                "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "gif"
+                    | "webp"
+                    | "svg"
+                    | "svgz"
+                    | "bmp"
+                    | "ico"
+                    | "tif"
+                    | "tiff"
             )
         })
 }
@@ -462,6 +474,52 @@ mod tests {
                 assert_eq!(entries[0].name, "hello.txt");
             }
             other => panic!("expected Archive preview, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn quick_look_renders_svg_and_webp_as_images() {
+        let root = tmp_dir("imgpreview");
+        let svg_path = root.join("icon.svg");
+        std::fs::write(
+            &svg_path,
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#2ec27e"/></svg>"##,
+        )
+        .unwrap();
+
+        let svg_ql = load_quick_look_sync(&svg_path, true).unwrap();
+        match svg_ql.body {
+            PreviewBody::Image {
+                png_bytes,
+                width,
+                height,
+                color_info,
+            } => {
+                assert!(png_bytes.starts_with(b"\x89PNG"));
+                assert_eq!((width, height), (64, 64));
+                assert_eq!(color_info, "SVG Vector");
+            }
+            other => panic!("expected Image preview for SVG, got {other:?}"),
+        }
+
+        let webp_path = root.join("shot.webp");
+        let img = image::RgbaImage::from_pixel(90, 45, image::Rgba([220, 80, 40, 255]));
+        img.save_with_format(&webp_path, ImageFormat::WebP).unwrap();
+
+        let webp_ql = load_quick_look_sync(&webp_path, true).unwrap();
+        match webp_ql.body {
+            PreviewBody::Image {
+                png_bytes,
+                width,
+                height,
+                ..
+            } => {
+                assert!(png_bytes.starts_with(b"\x89PNG"));
+                assert_eq!((width, height), (90, 45));
+            }
+            other => panic!("expected Image preview for WebP, got {other:?}"),
         }
 
         let _ = std::fs::remove_dir_all(&root);

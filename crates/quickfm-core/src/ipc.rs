@@ -6,6 +6,10 @@ pub enum IpcCommand {
     OpenPaths(Vec<PathBuf>),
     FindFiles(PathBuf),
     FocusWindow,
+    WithToken {
+        token: String,
+        command: Box<IpcCommand>,
+    },
 }
 
 /// Computes the per-profile Unix domain socket path for single-instance IPC.

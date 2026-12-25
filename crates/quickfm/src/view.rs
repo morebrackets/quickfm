@@ -1183,7 +1183,7 @@ fn view_file_pane<'a>(app: &'a QuickFm, pane_idx: usize, tab: &'a Tab) -> Elemen
                 6.0,
                 tab.viewport,
                 6,
-                false,
+                needs_thumbs,
                 tab.scroll_id.clone(),
                 move |vp| Message::ViewportScrolled(pane_idx, vp),
                 extract_scroll_viewport,
@@ -1437,7 +1437,19 @@ fn view_entry_row<'a>(
         .filter(|r| r.path == entry.path)
         .map(|r| r.value.as_str());
 
-    let icon_el = render_entry_icon(&app.assets, entry, meta.map(|m| m.mime.as_str()), 20.0);
+    let icon_el: Element<'a, Message> = if let Some(handle) = app.assets.thumbnail_for(&entry.path)
+    {
+        with_access_charm(
+            image::Image::new(handle.clone())
+                .width(Length::Fixed(22.0))
+                .height(Length::Fixed(22.0))
+                .into(),
+            entry.access,
+            22.0,
+        )
+    } else {
+        render_entry_icon(&app.assets, entry, meta.map(|m| m.mime.as_str()), 20.0)
+    };
 
     let name_widget: Element<'a, Message> = if let Some(val) = rename_val {
         text_input("New name...", val)
@@ -1624,7 +1636,19 @@ fn view_compact_tile<'a>(
     let entry = &tab.entries[entry_idx];
     let meta = tab.display_meta(entry_idx);
     let is_selected = tab.selection.is_selected(&entry.path);
-    let icon_el = render_entry_icon(&app.assets, entry, meta.map(|m| m.mime.as_str()), 19.0);
+    let icon_el: Element<'a, Message> = if let Some(handle) = app.assets.thumbnail_for(&entry.path)
+    {
+        with_access_charm(
+            image::Image::new(handle.clone())
+                .width(Length::Fixed(20.0))
+                .height(Length::Fixed(20.0))
+                .into(),
+            entry.access,
+            20.0,
+        )
+    } else {
+        render_entry_icon(&app.assets, entry, meta.map(|m| m.mime.as_str()), 19.0)
+    };
     let label = truncate_label(&entry.name, 22);
 
     let btn = button(
