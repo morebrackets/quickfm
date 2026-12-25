@@ -15,10 +15,11 @@ mod widgets;
 
 use app::{LaunchOptions, QuickFm};
 use clap::Parser;
-use iced::Size;
-use quickfm_core::{IpcCommand, ipc_socket_path, try_send_ipc_command};
+use iced::{Size, window};
+use quickfm_core::{IpcCommand, ipc_socket_path, state_dir, try_send_ipc_command};
 use quickfm_linux::{load_chooser_request, run_file_chooser_portal_daemon};
 use quickfm_vfs::Location;
+use std::io::Write;
 use std::path::PathBuf;
 
 /// QuickFM — A modern, clean-room, blazing-fast Rust file manager
@@ -75,6 +76,8 @@ fn main() -> iced::Result {
         return Ok(());
     }
 
+    install_launch_diagnostics(cli.profile.as_deref());
+
     // Dedicated Open / Save File Chooser window invoked by the XDG portal backend
     if let (Some(req_path), Some(resp_path)) = (cli.chooser_request, cli.chooser_response) {
         let req = match load_chooser_request(&req_path) {
@@ -99,7 +102,7 @@ fn main() -> iced::Result {
         .title(QuickFm::title)
         .theme(QuickFm::theme)
         .subscription(QuickFm::subscription)
-        .window_size(Size::new(1060.0, 680.0))
+        .window(quickfm_window_settings(Size::new(1060.0, 680.0)))
         .run();
     }
 
@@ -122,10 +125,15 @@ fn main() -> iced::Result {
         };
 
         if try_send_ipc_command(&sock, &cmd) {
+            append_launch_log(
+                cli.profile.as_deref(),
+                &format!("forwarded via IPC: {cmd:?}"),
+            );
             return Ok(());
         }
     }
 
+    let profile_for_log = cli.profile.clone();
     let launch = LaunchOptions {
         initial_paths: resolved_paths,
         profile: cli.profile,
@@ -134,7 +142,7 @@ fn main() -> iced::Result {
         chooser: None,
     };
 
-    iced::application(
+    let res = iced::application(
         move || QuickFm::boot_with_options(launch.clone()),
         QuickFm::update,
         QuickFm::view,
@@ -142,8 +150,64 @@ fn main() -> iced::Result {
     .title(QuickFm::title)
     .theme(QuickFm::theme)
     .subscription(QuickFm::subscription)
-    .window_size(Size::new(1280.0, 800.0))
-    .run()
+    .window(quickfm_window_settings(Size::new(1280.0, 800.0)))
+    .run();
+
+    if let Err(ref err) = res {
+        append_launch_log(profile_for_log.as_deref(), &format!("iced error: {err}"));
+    }
+    res
+}
+
+fn quickfm_window_settings(size: Size) -> window::Settings {
+    let mut settings = window::Settings {
+        size,
+        ..window::Settings::default()
+    };
+    #[cfg(target_os = "linux")]
+    {
+        settings.platform_specific.application_id = "org.morebrackets.QuickFM".to_string();
+    }
+    settings
+}
+
+fn launch_log_path(profile: Option<&str>) -> PathBuf {
+    state_dir(profile).join("last-launch.log")
+}
+
+fn install_launch_diagnostics(profile: Option<&str>) {
+    let args: Vec<String> = std::env::args().collect();
+    let log_path = launch_log_path(profile);
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(
+        &log_path,
+        format!("pid={} args={:?}\n", std::process::id(), args),
+    );
+    let panic_path = log_path.clone();
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&panic_path)
+        {
+            let _ = writeln!(f, "PANIC: {info}");
+        }
+        prev_hook(info);
+    }));
+}
+
+fn append_launch_log(profile: Option<&str>, line: &str) {
+    let log_path = launch_log_path(profile);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+    {
+        let _ = writeln!(f, "{line}");
+    }
 }
 
 /// Normalizes a CLI path or desktop URI (`trash:///`, `file:///...`, `sftp://...`,

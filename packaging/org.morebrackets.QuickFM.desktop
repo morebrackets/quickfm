@@ -6,11 +6,11 @@ Comment=Modern, clean-room, blazing-fast Rust desktop file manager
 Icon=org.morebrackets.QuickFM
 Exec=quickfm %U
 Terminal=false
-Categories=System;FileTools;FileManager;Utility;
+Categories=System;FileTools;FileManager;
 Keywords=file;manager;explorer;folder;directory;files;
 MimeType=inode/directory;
 StartupNotify=true
-StartupWMClass=quickfm
+StartupWMClass=org.morebrackets.QuickFM
 Actions=new-window;find-files;
 
 [Desktop Action new-window]

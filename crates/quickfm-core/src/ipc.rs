@@ -53,8 +53,7 @@ pub fn try_send_ipc_command(socket_path: &Path, cmd: &IpcCommand) -> bool {
         }
         let _ = stream.shutdown(std::net::Shutdown::Write);
         let mut ack = [0u8; 2];
-        let _ = stream.read(&mut ack);
-        true
+        stream.read_exact(&mut ack).is_ok() && &ack == b"OK"
     }
 
     #[cfg(not(unix))]
