@@ -64,6 +64,62 @@ pub async fn serve_file_manager1(
     Err("org.freedesktop.FileManager1 is Linux-only".into())
 }
 
+/// Works around an `ubuntu-dock` / `dash-to-dock` bug where clicking the dock's
+/// Trash icon puts its `LocationApp` into `Shell.AppState.STARTING` and only clears
+/// it when Nautilus publishes a GTK window object path via `OpenWindowsWithLocations`.
+/// For non-Nautilus file managers, toggling `show-trash` recreates the dock's Trash
+/// proxy in `STOPPED` state so subsequent clicks keep working.
+pub fn unstick_ubuntu_dock_trash_async() {
+    #[cfg(target_os = "linux")]
+    {
+        let is_gnome = std::env::var("XDG_CURRENT_DESKTOP")
+            .map(|v| {
+                let lower = v.to_ascii_lowercase();
+                lower.contains("ubuntu") || lower.contains("gnome")
+            })
+            .unwrap_or(false);
+        if !is_gnome {
+            return;
+        }
+        std::thread::spawn(|| {
+            use std::process::Command;
+            use std::time::Duration;
+
+            std::thread::sleep(Duration::from_millis(180));
+            let Ok(out) = Command::new("gsettings")
+                .args([
+                    "get",
+                    "org.gnome.shell.extensions.dash-to-dock",
+                    "show-trash",
+                ])
+                .output()
+            else {
+                return;
+            };
+            if !out.status.success() || String::from_utf8_lossy(&out.stdout).trim() != "true" {
+                return;
+            }
+            let _ = Command::new("gsettings")
+                .args([
+                    "set",
+                    "org.gnome.shell.extensions.dash-to-dock",
+                    "show-trash",
+                    "false",
+                ])
+                .status();
+            std::thread::sleep(Duration::from_millis(60));
+            let _ = Command::new("gsettings")
+                .args([
+                    "set",
+                    "org.gnome.shell.extensions.dash-to-dock",
+                    "show-trash",
+                    "true",
+                ])
+                .status();
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

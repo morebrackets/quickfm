@@ -20,7 +20,9 @@ pub use bookmarks::{
     Bookmark, format_gtk_bookmarks, gtk_bookmarks_path, load_gtk_bookmarks, parse_gtk_bookmarks,
     rename_bookmark, save_gtk_bookmarks, save_gtk_bookmarks_to, toggle_bookmark,
 };
-pub use dbus_fm1::{FileManager1Request, decode_uri_list, serve_file_manager1};
+pub use dbus_fm1::{
+    FileManager1Request, decode_uri_list, serve_file_manager1, unstick_ubuntu_dock_trash_async,
+};
 pub use icons::{IconResolver, ResolvedIcon, detect_icon_theme};
 pub use mime::{MimeDatabase, is_archive_path, is_image_path};
 pub use portal::{PortalAppearance, query_portal_appearance};

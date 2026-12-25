@@ -38,7 +38,7 @@ use quickfm_linux::{
     list_network_and_fstab_volumes_sync, list_volumes, load_custom_actions, load_gtk_bookmarks,
     matching_actions, mount_volume, query_portal_appearance, rename_bookmark, run_custom_action,
     save_chooser_response, save_gtk_bookmarks, serve_file_manager1, set_default_app_for_mime,
-    toggle_bookmark, unmount_volume,
+    toggle_bookmark, unmount_volume, unstick_ubuntu_dock_trash_async,
 };
 use quickfm_preview::{
     QuickLookPreview, ThumbnailConfig, ThumbnailPool, ThumbnailSize, load_quick_look,
@@ -854,6 +854,9 @@ impl QuickFm {
             .collect();
 
         if !cli_locations.is_empty() {
+            if cli_locations.iter().any(|l| matches!(l, Location::Trash)) {
+                unstick_ubuntu_dock_trash_async();
+            }
             for loc in cli_locations {
                 primary_tabs.push(Tab::new_location(next_tab_id, loc, false));
                 next_tab_id += 1;
@@ -2164,6 +2167,9 @@ impl QuickFm {
                             }
                             Location::Local(_) => {}
                             virtual_loc => {
+                                if matches!(virtual_loc, Location::Trash) {
+                                    unstick_ubuntu_dock_trash_async();
+                                }
                                 tasks.push(
                                     self.open_location_tab_in_pane(self.active_pane, virtual_loc),
                                 );
@@ -2369,6 +2375,9 @@ impl QuickFm {
                                 }
                             }
                             virtual_loc => {
+                                if matches!(virtual_loc, Location::Trash) {
+                                    unstick_ubuntu_dock_trash_async();
+                                }
                                 tasks.push(
                                     self.open_location_tab_in_pane(self.active_pane, virtual_loc),
                                 );
