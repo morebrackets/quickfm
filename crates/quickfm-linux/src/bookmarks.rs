@@ -132,15 +132,15 @@ mod tests {
     #[test]
     fn parses_and_formats_gtk_bookmarks() {
         let sample = "\
-file:///home/ninja/Projects
-file:///home/ninja/My%20Docs Work Docs
+file:///home/alex/Projects
+file:///home/alex/My%20Docs Work Docs
 file:///tmp/data
 ";
         let list = parse_gtk_bookmarks(sample);
         assert_eq!(list.len(), 3);
         assert_eq!(list[0].name, "Projects");
         assert_eq!(list[1].name, "Work Docs");
-        assert_eq!(list[1].path, PathBuf::from("/home/ninja/My Docs"));
+        assert_eq!(list[1].path, PathBuf::from("/home/alex/My Docs"));
 
         let serialized = format_gtk_bookmarks(&list);
         assert_eq!(parse_gtk_bookmarks(&serialized), list);

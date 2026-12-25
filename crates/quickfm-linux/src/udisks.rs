@@ -146,7 +146,7 @@ pub fn discover_network_and_fstab_volumes(
     let mut by_mount: HashMap<PathBuf, VolumeDevice> = HashMap::new();
     let mut order: Vec<PathBuf> = Vec::new();
 
-    // 1. Parse /etc/fstab first so configured user shares (including unmounted ones like hp3nfs)
+    // 1. Parse /etc/fstab first so configured user shares (including unmounted noauto shares)
     // preserve their natural fstab ordering and any x-gvfs-name labels.
     for raw_line in fstab_text.lines() {
         let line = raw_line.trim();
@@ -198,7 +198,7 @@ pub fn discover_network_and_fstab_volumes(
     }
 
     // 2. Overlay active mounts from /proc/mounts (marks fstab entries as mounted AND discovers
-    // active network/NFS sub-mounts such as NFSv4 referrals like /home/ninja/hp1nfs/www).
+    // active network/NFS sub-mounts such as NFSv4 referrals like /home/alex/nas1/www).
     for raw_line in proc_mounts_text.lines() {
         let mut parts = raw_line.split_whitespace();
         let (Some(spec), Some(raw_mp), Some(fs_type)) = (parts.next(), parts.next(), parts.next())
@@ -581,26 +581,26 @@ mod tests {
     #[test]
     fn discovers_mounted_and_unmounted_nfs_shares_from_fstab_and_proc_mounts() {
         let fstab = "\
-10.7.0.1:/ /home/ninja/hp1nfs nfs4 defaults,_netdev,user,noauto,x-systemd.automount 0 0
-10.10.8.100:/ /home/ninja/hp3nfs nfs4 defaults,_netdev,user,noauto 0 0
-10.88.0.1:/ /home/ninja/web2027nfs nfs4 defaults,_netdev,user,noauto 0 0
+192.0.2.10:/ /home/alex/nas1 nfs4 defaults,_netdev,user,noauto,x-systemd.automount 0 0
+192.0.2.20:/ /home/alex/nas2 nfs4 defaults,_netdev,user,noauto 0 0
+198.51.100.5:/ /home/alex/media-nfs nfs4 defaults,_netdev,user,noauto 0 0
 ";
         let proc_mounts = "\
-systemd-1 /home/ninja/hp1nfs autofs rw,relatime 0 0
-10.7.0.1:/ /home/ninja/hp1nfs nfs4 rw,relatime 0 0
-10.88.0.1:/ /home/ninja/web2027nfs nfs4 rw,relatime 0 0
-10.7.0.1:/www /home/ninja/hp1nfs/www nfs4 rw,relatime 0 0
+systemd-1 /home/alex/nas1 autofs rw,relatime 0 0
+192.0.2.10:/ /home/alex/nas1 nfs4 rw,relatime 0 0
+198.51.100.5:/ /home/alex/media-nfs nfs4 rw,relatime 0 0
+192.0.2.10:/www /home/alex/nas1/www nfs4 rw,relatime 0 0
 ";
         let vols = discover_network_and_fstab_volumes(fstab, proc_mounts);
         let labels: Vec<&str> = vols.iter().map(|v| v.label.as_str()).collect();
-        assert_eq!(labels, vec!["hp1nfs", "hp3nfs", "web2027nfs", "www"]);
-        assert!(vols[0].mount_point.is_some()); // hp1nfs mounted
-        assert!(vols[1].mount_point.is_none()); // hp3nfs unmounted
+        assert_eq!(labels, vec!["nas1", "nas2", "media-nfs", "www"]);
+        assert!(vols[0].mount_point.is_some()); // nas1 mounted
+        assert!(vols[1].mount_point.is_none()); // nas2 unmounted
         assert_eq!(
             vols[1].fstab_target.as_deref(),
-            Some(Path::new("/home/ninja/hp3nfs"))
+            Some(Path::new("/home/alex/nas2"))
         );
-        assert!(vols[2].mount_point.is_some()); // web2027nfs mounted
+        assert!(vols[2].mount_point.is_some()); // media-nfs mounted
         assert!(vols[3].mount_point.is_some()); // www submount
     }
 }

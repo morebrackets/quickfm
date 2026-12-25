@@ -191,13 +191,13 @@ mod tests {
     #[test]
     fn decodes_file_manager1_uris() {
         let uris = vec![
-            "file:///home/ninja/My%20File.txt".to_string(),
+            "file:///home/alex/My%20File.txt".to_string(),
             "/tmp/plain.rs".to_string(),
         ];
         assert_eq!(
             decode_uri_list(&uris),
             vec![
-                PathBuf::from("/home/ninja/My File.txt"),
+                PathBuf::from("/home/alex/My File.txt"),
                 PathBuf::from("/tmp/plain.rs"),
             ]
         );
@@ -207,24 +207,24 @@ mod tests {
     fn matches_nfs_and_removable_mount_points_in_proc_mounts() {
         let sample = "\
 /dev/nvme0n1p2 / ext4 rw,relatime 0 0\n\
-10.7.0.1:/ /home/ninja/hp1nfs nfs4 rw,relatime 0 0\n\
-/dev/sda2 /run/media/ninja/My\\040Drive ntfs3 rw 0 0\n";
+192.0.2.10:/ /home/alex/nas1 nfs4 rw,relatime 0 0\n\
+/dev/sda2 /run/media/alex/My\\040Drive ntfs3 rw 0 0\n";
 
         assert!(path_matches_proc_mounts(
-            std::path::Path::new("/home/ninja/hp1nfs"),
+            std::path::Path::new("/home/alex/nas1"),
             sample
         ));
         assert!(path_matches_proc_mounts(
-            std::path::Path::new("/home/ninja/hp1nfs/"),
+            std::path::Path::new("/home/alex/nas1/"),
             sample
         ));
         assert!(path_matches_proc_mounts(
-            std::path::Path::new("/run/media/ninja/My Drive"),
+            std::path::Path::new("/run/media/alex/My Drive"),
             sample
         ));
         assert!(!path_matches_proc_mounts(std::path::Path::new("/"), sample));
         assert!(!path_matches_proc_mounts(
-            std::path::Path::new("/home/ninja/Documents"),
+            std::path::Path::new("/home/alex/Documents"),
             sample
         ));
     }

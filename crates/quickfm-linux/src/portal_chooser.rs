@@ -448,8 +448,8 @@ mod tests {
     #[test]
     fn decodes_nul_terminated_portal_paths() {
         assert_eq!(
-            decode_portal_byte_path(b"/home/ninja/Downloads\0"),
-            Some(PathBuf::from("/home/ninja/Downloads"))
+            decode_portal_byte_path(b"/home/alex/Downloads\0"),
+            Some(PathBuf::from("/home/alex/Downloads"))
         );
         assert_eq!(decode_portal_byte_path(b"\0"), None);
     }
