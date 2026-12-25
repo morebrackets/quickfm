@@ -35,11 +35,12 @@ use quickfm_core::{
 use quickfm_linux::{
     Bookmark, ChooserMode, ChooserRequest, ChooserResponse, CustomAction, DesktopApp,
     FileManager1Request, PortalAppearance, VolumeDevice, apps_for_mime, default_app_for_mime,
-    discover_desktop_apps, eject_drive, is_image_path, launch_desktop_app,
-    list_network_and_fstab_volumes_sync, list_volumes, load_custom_actions, load_gtk_bookmarks,
-    matching_actions, mount_volume, query_portal_appearance, rename_bookmark, run_custom_action,
-    save_chooser_response, save_gtk_bookmarks, serve_file_manager1, set_default_app_for_mime,
-    toggle_bookmark, unmount_volume, unstick_ubuntu_dock_trash_async,
+    discover_desktop_apps, eject_drive, is_image_path, is_ubuntu_dock_mount_path,
+    launch_desktop_app, list_network_and_fstab_volumes_sync, list_volumes, load_custom_actions,
+    load_gtk_bookmarks, matching_actions, mount_volume, query_portal_appearance, rename_bookmark,
+    run_custom_action, save_chooser_response, save_gtk_bookmarks, serve_file_manager1,
+    set_default_app_for_mime, toggle_bookmark, unmount_volume, unstick_ubuntu_dock_mounts_async,
+    unstick_ubuntu_dock_trash_async,
 };
 use quickfm_preview::{
     QuickLookPreview, ThumbnailConfig, ThumbnailPool, ThumbnailSize, load_quick_look,
@@ -865,6 +866,12 @@ impl QuickFm {
         if !cli_locations.is_empty() {
             if cli_locations.iter().any(|l| matches!(l, Location::Trash)) {
                 unstick_ubuntu_dock_trash_async();
+            }
+            if cli_locations
+                .iter()
+                .any(|l| matches!(l, Location::Local(p) if is_ubuntu_dock_mount_path(p)))
+            {
+                unstick_ubuntu_dock_mounts_async();
             }
             for loc in cli_locations {
                 primary_tabs.push(Tab::new_location(next_tab_id, loc, false));
@@ -2189,6 +2196,9 @@ impl QuickFm {
                         let loc = Location::parse(&raw.to_string_lossy());
                         match loc {
                             Location::Local(p) if p.is_dir() => {
+                                if is_ubuntu_dock_mount_path(&p) {
+                                    unstick_ubuntu_dock_mounts_async();
+                                }
                                 tasks.push(self.open_tab_in_pane(self.active_pane, p));
                             }
                             Location::Local(_) => {}
@@ -4548,6 +4558,9 @@ impl QuickFm {
                 for raw in paths {
                     match Location::parse(&raw.to_string_lossy()) {
                         Location::Local(p) if p.is_dir() => {
+                            if is_ubuntu_dock_mount_path(&p) {
+                                unstick_ubuntu_dock_mounts_async();
+                            }
                             tasks.push(self.open_tab_in_pane(self.active_pane, p));
                         }
                         Location::Local(p) => {

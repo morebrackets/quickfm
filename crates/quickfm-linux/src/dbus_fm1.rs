@@ -65,11 +65,12 @@ pub async fn serve_file_manager1(
 }
 
 /// Works around an `ubuntu-dock` / `dash-to-dock` bug where clicking the dock's
-/// Trash icon puts its `LocationApp` into `Shell.AppState.STARTING` and only clears
-/// it when Nautilus publishes a GTK window object path via `OpenWindowsWithLocations`.
-/// For non-Nautilus file managers, toggling `show-trash` recreates the dock's Trash
-/// proxy in `STOPPED` state so subsequent clicks keep working.
-pub fn unstick_ubuntu_dock_trash_async() {
+/// Trash or mounted-volume/NFS icons puts their `LocationApp` into `Shell.AppState.STARTING`
+/// and only clears it when Nautilus publishes a GTK window object path via
+/// `OpenWindowsWithLocations`. For non-Nautilus file managers, toggling the relevant
+/// `dash-to-dock` setting recreates the dock's proxy in `STOPPED` state so subsequent
+/// clicks keep working.
+fn unstick_ubuntu_dock_key_async(gsettings_key: &'static str) {
     #[cfg(target_os = "linux")]
     {
         let is_gnome = std::env::var("XDG_CURRENT_DESKTOP")
@@ -81,7 +82,7 @@ pub fn unstick_ubuntu_dock_trash_async() {
         if !is_gnome {
             return;
         }
-        std::thread::spawn(|| {
+        std::thread::spawn(move || {
             use std::process::Command;
             use std::time::Duration;
 
@@ -90,7 +91,7 @@ pub fn unstick_ubuntu_dock_trash_async() {
                 .args([
                     "get",
                     "org.gnome.shell.extensions.dash-to-dock",
-                    "show-trash",
+                    gsettings_key,
                 ])
                 .output()
             else {
@@ -103,7 +104,7 @@ pub fn unstick_ubuntu_dock_trash_async() {
                 .args([
                     "set",
                     "org.gnome.shell.extensions.dash-to-dock",
-                    "show-trash",
+                    gsettings_key,
                     "false",
                 ])
                 .status();
@@ -112,12 +113,75 @@ pub fn unstick_ubuntu_dock_trash_async() {
                 .args([
                     "set",
                     "org.gnome.shell.extensions.dash-to-dock",
-                    "show-trash",
+                    gsettings_key,
                     "true",
                 ])
                 .status();
         });
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = gsettings_key;
+    }
+}
+
+/// Resets Ubuntu Dock's stuck `STARTING` Trash proxy after QuickFM handles `trash:///`.
+pub fn unstick_ubuntu_dock_trash_async() {
+    unstick_ubuntu_dock_key_async("show-trash");
+}
+
+/// Resets Ubuntu Dock's stuck `STARTING` removable/network mount proxies after QuickFM
+/// opens a mounted drive or NFS/SMB share from the dock.
+pub fn unstick_ubuntu_dock_mounts_async() {
+    unstick_ubuntu_dock_key_async("show-mounts");
+}
+
+/// Returns `true` if `path` matches a non-root mount point (e.g. NFS share or removable drive)
+/// listed in `/proc/mounts`, indicating it may have been launched from an Ubuntu Dock mount icon.
+pub fn is_ubuntu_dock_mount_path(path: &std::path::Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(contents) = std::fs::read_to_string("/proc/mounts") else {
+            return false;
+        };
+        path_matches_proc_mounts(path, &contents)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn path_matches_proc_mounts(path: &std::path::Path, proc_mounts: &str) -> bool {
+    let target = path.to_string_lossy();
+    let target_norm = target.trim_end_matches('/');
+    if target_norm.is_empty() || target_norm == "/home" {
+        return false;
+    }
+
+    for line in proc_mounts.lines() {
+        let mut parts = line.split_whitespace();
+        let _src = parts.next();
+        let Some(raw_mp) = parts.next() else {
+            continue;
+        };
+        let decoded = unescape_mount_path(raw_mp);
+        let mp_norm = decoded.trim_end_matches('/');
+        if !mp_norm.is_empty() && mp_norm != "/home" && mp_norm == target_norm {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn unescape_mount_path(raw: &str) -> String {
+    raw.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
 }
 
 #[cfg(test)]
@@ -137,5 +201,31 @@ mod tests {
                 PathBuf::from("/tmp/plain.rs"),
             ]
         );
+    }
+
+    #[test]
+    fn matches_nfs_and_removable_mount_points_in_proc_mounts() {
+        let sample = "\
+/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n\
+10.7.0.1:/ /home/ninja/hp1nfs nfs4 rw,relatime 0 0\n\
+/dev/sda2 /run/media/ninja/My\\040Drive ntfs3 rw 0 0\n";
+
+        assert!(path_matches_proc_mounts(
+            std::path::Path::new("/home/ninja/hp1nfs"),
+            sample
+        ));
+        assert!(path_matches_proc_mounts(
+            std::path::Path::new("/home/ninja/hp1nfs/"),
+            sample
+        ));
+        assert!(path_matches_proc_mounts(
+            std::path::Path::new("/run/media/ninja/My Drive"),
+            sample
+        ));
+        assert!(!path_matches_proc_mounts(std::path::Path::new("/"), sample));
+        assert!(!path_matches_proc_mounts(
+            std::path::Path::new("/home/ninja/Documents"),
+            sample
+        ));
     }
 }

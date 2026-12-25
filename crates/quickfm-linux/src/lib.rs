@@ -21,7 +21,8 @@ pub use bookmarks::{
     rename_bookmark, save_gtk_bookmarks, save_gtk_bookmarks_to, toggle_bookmark,
 };
 pub use dbus_fm1::{
-    FileManager1Request, decode_uri_list, serve_file_manager1, unstick_ubuntu_dock_trash_async,
+    FileManager1Request, decode_uri_list, is_ubuntu_dock_mount_path, serve_file_manager1,
+    unstick_ubuntu_dock_mounts_async, unstick_ubuntu_dock_trash_async,
 };
 pub use icons::{IconResolver, ResolvedIcon, detect_icon_theme};
 pub use mime::{MimeDatabase, is_archive_path, is_image_path};
