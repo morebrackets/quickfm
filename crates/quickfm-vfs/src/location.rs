@@ -1,4 +1,4 @@
-use quickfm_core::expand_user_path;
+use quickfm_core::{expand_user_path, file_uri_to_path};
 use std::path::{Path, PathBuf};
 
 /// Unified Virtual File System location across local disk, archives, trash, remote hosts, and searches.
@@ -25,8 +25,15 @@ impl Location {
     /// Parses a user-entered location string or URI into a `Location`.
     pub fn parse(raw: &str) -> Self {
         let trimmed = raw.trim();
-        if trimmed.eq_ignore_ascii_case("trash:///") || trimmed.eq_ignore_ascii_case("trash://") {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower == "trash:" || lower.starts_with("trash://") {
             return Self::Trash;
+        }
+
+        if lower.starts_with("file://")
+            && let Some(path) = file_uri_to_path(trimmed)
+        {
+            return Self::Local(path);
         }
 
         if let Some(rest) = trimmed.strip_prefix("archive://") {
@@ -190,7 +197,14 @@ mod tests {
     #[test]
     fn parses_and_navigates_virtual_locations() {
         assert_eq!(Location::parse("trash:///"), Location::Trash);
+        assert_eq!(Location::parse("trash://"), Location::Trash);
+        assert_eq!(Location::parse("trash:"), Location::Trash);
+        assert_eq!(Location::parse("TRASH:///"), Location::Trash);
         assert_eq!(Location::Trash.to_uri(), "trash:///");
+        assert_eq!(
+            Location::parse("file:///tmp/my%20folder"),
+            Location::Local(PathBuf::from("/tmp/my folder"))
+        );
 
         let arc = Location::parse("archive:///tmp/pkg.zip!/src/lib");
         assert_eq!(

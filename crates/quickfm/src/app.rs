@@ -537,6 +537,19 @@ impl Tab {
         }
     }
 
+    fn new_location(id: u64, location: Location, pinned: bool) -> Self {
+        match location {
+            Location::Local(path) => Self::new(id, path, pinned),
+            other => {
+                let uri = other.to_uri();
+                let mut tab = Self::new(id, fallback_home_dir(), pinned);
+                tab.location = other;
+                tab.location_input = uri;
+                tab
+            }
+        }
+    }
+
     pub fn current_dir(&self) -> &Path {
         self.history.current()
     }
@@ -824,15 +837,25 @@ impl QuickFm {
         });
         let is_chooser = chooser.is_some();
 
-        let cli_dirs: Vec<PathBuf> = launch
+        let cli_locations: Vec<Location> = launch
             .initial_paths
             .into_iter()
-            .filter(|p| p.is_dir())
+            .filter_map(|raw| {
+                let loc = Location::parse(&raw.to_string_lossy());
+                match loc {
+                    Location::Local(p) if p.is_dir() => Some(Location::Local(p)),
+                    Location::Local(p) => p
+                        .parent()
+                        .filter(|par| par.is_dir())
+                        .map(|par| Location::Local(par.to_path_buf())),
+                    virtual_loc => Some(virtual_loc),
+                }
+            })
             .collect();
 
-        if !cli_dirs.is_empty() {
-            for dir in cli_dirs {
-                primary_tabs.push(Tab::new(next_tab_id, dir, false));
+        if !cli_locations.is_empty() {
+            for loc in cli_locations {
+                primary_tabs.push(Tab::new_location(next_tab_id, loc, false));
                 next_tab_id += 1;
             }
         } else if !is_chooser && config.restore_session {
@@ -970,8 +993,9 @@ impl QuickFm {
             last_click: None,
         };
 
-        let init_dir = app.active_tab().current_dir().to_path_buf();
-        app.apply_folder_preference(&init_dir);
+        if let Some(init_dir) = app.active_tab().location.as_local().map(Path::to_path_buf) {
+            app.apply_folder_preference(&init_dir);
+        }
 
         let load_tabs = app.reload_all_tabs();
         let load_apps = Task::perform(
@@ -2131,11 +2155,25 @@ impl QuickFm {
 
             Message::FileManager1Event(req) => match req {
                 FileManager1Request::ShowFolders { paths } => {
-                    if let Some(dir) = paths.into_iter().find(|p| p.is_dir()) {
-                        self.open_tab_in_pane(self.active_pane, dir)
-                    } else {
-                        Task::none()
+                    let mut tasks = Vec::new();
+                    for raw in paths {
+                        let loc = Location::parse(&raw.to_string_lossy());
+                        match loc {
+                            Location::Local(p) if p.is_dir() => {
+                                tasks.push(self.open_tab_in_pane(self.active_pane, p));
+                            }
+                            Location::Local(_) => {}
+                            virtual_loc => {
+                                tasks.push(
+                                    self.open_location_tab_in_pane(self.active_pane, virtual_loc),
+                                );
+                            }
+                        }
                     }
+                    if !tasks.is_empty() {
+                        tasks.push(focus_main_window());
+                    }
+                    Task::batch(tasks)
                 }
                 FileManager1Request::ShowItems { paths } => {
                     if let Some(target) = paths.into_iter().next()
@@ -2143,7 +2181,7 @@ impl QuickFm {
                     {
                         let t = self.open_tab_in_pane(self.active_pane, parent);
                         self.active_tab_mut().selection.click(target);
-                        return t;
+                        return Task::batch([t, focus_main_window()]);
                     }
                     Task::none()
                 }
@@ -2154,7 +2192,7 @@ impl QuickFm {
                         let nav = self.navigate_active(parent);
                         self.active_tab_mut().selection.click(target);
                         let props = self.update(Message::OpenPropertiesModal);
-                        return Task::batch([nav, props]);
+                        return Task::batch([nav, props, focus_main_window()]);
                     }
                     Task::none()
                 }
@@ -2319,14 +2357,25 @@ impl QuickFm {
             Message::IpcReceived(cmd) => match cmd {
                 IpcCommand::OpenPaths(paths) => {
                     let mut tasks = Vec::new();
-                    for p in paths {
-                        if p.is_dir() {
-                            tasks.push(self.open_tab_in_pane(self.active_pane, p));
-                        } else if let Some(parent) = p.parent().map(Path::to_path_buf) {
-                            tasks.push(self.open_tab_in_pane(self.active_pane, parent));
-                            self.active_tab_mut().selection.click(p);
+                    for raw in paths {
+                        match Location::parse(&raw.to_string_lossy()) {
+                            Location::Local(p) if p.is_dir() => {
+                                tasks.push(self.open_tab_in_pane(self.active_pane, p));
+                            }
+                            Location::Local(p) => {
+                                if let Some(parent) = p.parent().map(Path::to_path_buf) {
+                                    tasks.push(self.open_tab_in_pane(self.active_pane, parent));
+                                    self.active_tab_mut().selection.click(p);
+                                }
+                            }
+                            virtual_loc => {
+                                tasks.push(
+                                    self.open_location_tab_in_pane(self.active_pane, virtual_loc),
+                                );
+                            }
                         }
                     }
+                    tasks.push(focus_main_window());
                     Task::batch(tasks)
                 }
                 IpcCommand::FindFiles(root) => {
@@ -2336,11 +2385,11 @@ impl QuickFm {
                         Task::none()
                     };
                     let open = self.update(Message::OpenFindFilesModal);
-                    Task::batch([nav, open])
+                    Task::batch([nav, open, focus_main_window()])
                 }
                 IpcCommand::FocusWindow => {
                     self.status_notice = Some("Focused existing QuickFM instance".to_string());
-                    Task::none()
+                    focus_main_window()
                 }
             },
 
@@ -4392,6 +4441,25 @@ impl QuickFm {
         self.reload_tab(p, new_idx, false)
     }
 
+    fn open_location_tab_in_pane(&mut self, pane_idx: usize, loc: Location) -> Task<Message> {
+        if let Location::Local(path) = loc {
+            return self.open_tab_in_pane(pane_idx, path);
+        }
+        let p = pane_idx.min(1);
+        if let Some(existing) = self.panes[p].tabs.iter().position(|t| t.location == loc) {
+            self.panes[p].active_tab = existing;
+            return self.reload_tab(p, existing, false);
+        }
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.panes[p].tabs.push(Tab::new_location(id, loc, false));
+        let new_idx = self.panes[p].tabs.len() - 1;
+        self.panes[p].active_tab = new_idx;
+        self.persist_session();
+        self.sync_watched_dirs();
+        self.reload_tab(p, new_idx, false)
+    }
+
     fn activate_path(&mut self, path: PathBuf) -> Task<Message> {
         let raw_str = path.to_string_lossy();
         if raw_str.starts_with("archive://")
@@ -5115,6 +5183,10 @@ fn friendly_type_label(mime: &str, is_dir: bool) -> String {
             }
         }
     }
+}
+
+fn focus_main_window() -> Task<Message> {
+    window::oldest().then(|id| id.map(window::gain_focus).unwrap_or_else(Task::none))
 }
 
 fn directory_permission_denied(path: &Path) -> bool {

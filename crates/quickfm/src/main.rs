@@ -16,8 +16,9 @@ mod widgets;
 use app::{LaunchOptions, QuickFm};
 use clap::Parser;
 use iced::Size;
-use quickfm_core::{IpcCommand, expand_user_path, ipc_socket_path, try_send_ipc_command};
+use quickfm_core::{IpcCommand, ipc_socket_path, try_send_ipc_command};
 use quickfm_linux::{load_chooser_request, run_file_chooser_portal_daemon};
+use quickfm_vfs::Location;
 use std::path::PathBuf;
 
 /// QuickFM — A modern, clean-room, blazing-fast Rust file manager
@@ -102,7 +103,7 @@ fn main() -> iced::Result {
         .run();
     }
 
-    let resolved_paths: Vec<PathBuf> = cli.paths.iter().map(|p| expand_user_path(p)).collect();
+    let resolved_paths: Vec<PathBuf> = cli.paths.iter().map(|p| resolve_cli_target(p)).collect();
 
     // Fast single-instance IPC forwarding (< 5 ms) unless --new-win or --daemon-mode is passed
     if !cli.new_win && !cli.daemon_mode {
@@ -143,4 +144,36 @@ fn main() -> iced::Result {
     .subscription(QuickFm::subscription)
     .window_size(Size::new(1280.0, 800.0))
     .run()
+}
+
+/// Normalizes a CLI path or desktop URI (`trash:///`, `file:///...`, `sftp://...`,
+/// relative paths, `~`) so both fresh launch and single-instance IPC preserve it.
+fn resolve_cli_target(raw: &str) -> PathBuf {
+    match Location::parse(raw) {
+        Location::Local(p) => {
+            if p.is_relative()
+                && let Ok(cwd) = std::env::current_dir()
+            {
+                cwd.join(p)
+            } else {
+                p
+            }
+        }
+        virtual_loc => PathBuf::from(virtual_loc.to_uri()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_trash_and_decodes_file_uris() {
+        assert_eq!(resolve_cli_target("trash:///"), PathBuf::from("trash:///"));
+        assert_eq!(resolve_cli_target("trash://"), PathBuf::from("trash:///"));
+        assert_eq!(
+            resolve_cli_target("file:///tmp/My%20Folder"),
+            PathBuf::from("/tmp/My Folder")
+        );
+    }
 }
