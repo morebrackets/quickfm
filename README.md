@@ -36,7 +36,27 @@ crates/
 packaging/            # .desktop, SVG icon, AppStream metainfo, man page, AUR, Flatpak, .deb, .rpm
 ```
 
-## Getting Started
+## Install via APT (Ubuntu / Debian)
+
+```bash
+# Add the MoreBrackets signed APT repository once
+curl -fsSL https://morebrackets.github.io/apt/morebrackets-archive-keyring.gpg \
+  | sudo tee /usr/share/keyrings/morebrackets-archive-keyring.gpg >/dev/null
+cat <<'EOF' | sudo tee /etc/apt/sources.list.d/morebrackets.sources >/dev/null
+Types: deb
+URIs: https://morebrackets.github.io/apt
+Suites: stable
+Components: main
+Signed-By: /usr/share/keyrings/morebrackets-archive-keyring.gpg
+EOF
+
+sudo apt update && sudo apt install quickfm
+
+# Optional: set QuickFM as your default file manager & system Open/Save file chooser
+quickfm --set-default
+```
+
+## Build from Source
 
 ```bash
 # Default release build (GPU-accelerated wgpu + tiny-skia fallback)

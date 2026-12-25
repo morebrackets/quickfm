@@ -589,14 +589,18 @@ mod tests {
         use std::os::unix::ffi::OsStringExt;
 
         let root = make_temp_dir("edge");
+        let mut expected = 1;
+        // APFS on macOS rejects non-UTF-8 filenames (EILSEQ); test non-UTF-8 where supported.
         let raw_file = root.join(OsString::from_vec(b"weird-\xff-file.txt".to_vec()));
-        std::fs::write(&raw_file, b"ok").unwrap();
+        if std::fs::write(&raw_file, b"ok").is_ok() {
+            expected += 1;
+        }
 
         let broken_link = root.join("broken_link");
         std::os::unix::fs::symlink(root.join("does-not-exist"), &broken_link).unwrap();
 
         let listing = list_directory_sync(&root, true).unwrap();
-        assert_eq!(listing.entries.len(), 2);
+        assert_eq!(listing.entries.len(), expected);
         assert!(
             listing
                 .entries
@@ -610,7 +614,7 @@ mod tests {
     #[test]
     fn nearest_existing_ancestor_climbs_deleted_hierarchy() {
         let root = make_temp_dir("ancestor");
-        let deep = root.join("level1").join("level2").join("kalshi");
+        let deep = root.join("level1").join("level2").join("deleted_leaf");
         std::fs::create_dir_all(&deep).unwrap();
         assert_eq!(nearest_existing_ancestor(&deep), deep);
 

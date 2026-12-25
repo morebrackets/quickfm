@@ -51,6 +51,10 @@ struct Cli {
     #[arg(long)]
     portal: bool,
 
+    /// Set QuickFM as the current user's default file manager and Open/Save file chooser
+    #[arg(long)]
+    set_default: bool,
+
     /// Internal: launch in File Chooser dialog mode using request TOML file
     #[arg(long, value_name = "FILE", hide = true)]
     chooser_request: Option<PathBuf>,
@@ -66,6 +70,14 @@ struct Cli {
 
 fn main() -> iced::Result {
     let cli = Cli::parse();
+
+    if cli.set_default {
+        if let Err(err) = set_as_default_user_handler() {
+            eprintln!("quickfm --set-default error: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
 
     // Headless XDG Desktop Portal FileChooser backend (zero GUI overhead when idle)
     if cli.portal {
@@ -174,6 +186,87 @@ fn main() -> iced::Result {
         append_launch_log(profile_for_log.as_deref(), &format!("iced error: {err}"));
     }
     res
+}
+
+fn set_as_default_user_handler() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot determine executable: {e}"))?;
+    let exe_str = exe.to_string_lossy();
+    let home = dirs::home_dir().ok_or_else(|| "cannot determine home directory".to_string())?;
+
+    let dbus_dir = home.join(".local/share/dbus-1/services");
+    let portal_cfg_dir = home.join(".config/xdg-desktop-portal");
+    let env_dir = home.join(".config/environment.d");
+    std::fs::create_dir_all(&dbus_dir).map_err(|e| format!("create dbus dir: {e}"))?;
+    std::fs::create_dir_all(&portal_cfg_dir).map_err(|e| format!("create portal cfg dir: {e}"))?;
+    std::fs::create_dir_all(&env_dir).map_err(|e| format!("create environment.d dir: {e}"))?;
+
+    // 1. Default folder handler (`inode/directory`)
+    let status = std::process::Command::new("xdg-mime")
+        .args([
+            "default",
+            "org.morebrackets.QuickFM.desktop",
+            "inode/directory",
+        ])
+        .status()
+        .map_err(|e| format!("run xdg-mime: {e}"))?;
+    if !status.success() {
+        return Err(format!("xdg-mime exited with {status}"));
+    }
+
+    // 2. Session D-Bus activation for FileManager1 ("Show in Folder") and XDG FileChooser portal
+    std::fs::write(
+        dbus_dir.join("org.freedesktop.FileManager1.service"),
+        format!(
+            "[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec={exe_str} --daemon-mode\n"
+        ),
+    )
+    .map_err(|e| format!("write FileManager1.service: {e}"))?;
+    std::fs::write(
+        dbus_dir.join("org.freedesktop.impl.portal.desktop.quickfm.service"),
+        format!(
+            "[D-BUS Service]\nName=org.freedesktop.impl.portal.desktop.quickfm\nExec={exe_str} --portal\n"
+        ),
+    )
+    .map_err(|e| format!("write portal dbus service: {e}"))?;
+
+    // 3. Portal preferences (use QuickFM for FileChooser, keep GNOME/GTK for everything else)
+    let portals_conf = "[preferred]\ndefault=gnome;gtk;\norg.freedesktop.impl.portal.FileChooser=quickfm;gnome;gtk;\norg.freedesktop.impl.portal.Secret=gnome-keyring;\n";
+    for file in ["portals.conf", "ubuntu-portals.conf", "gnome-portals.conf"] {
+        std::fs::write(portal_cfg_dir.join(file), portals_conf)
+            .map_err(|e| format!("write {file}: {e}"))?;
+    }
+
+    // 4. Hint GTK/Qt apps to route Open/Save dialogs through xdg-desktop-portal
+    std::fs::write(
+        env_dir.join("60-quickfm-portal.conf"),
+        "GTK_USE_PORTAL=1\nQT_QPA_PLATFORMTHEME=xdgdesktopportal\n",
+    )
+    .map_err(|e| format!("write environment.d config: {e}"))?;
+
+    let _ = std::process::Command::new("systemctl")
+        .args([
+            "--user",
+            "set-environment",
+            "GTK_USE_PORTAL=1",
+            "QT_QPA_PLATFORMTHEME=xdgdesktopportal",
+        ])
+        .status();
+    let _ = std::process::Command::new("systemctl")
+        .args(["--user", "restart", "xdg-desktop-portal"])
+        .status();
+
+    println!("QuickFM configured as your default file manager and Open/Save file chooser.");
+    println!("  Executable: {exe_str}");
+    if !std::path::Path::new("/usr/share/xdg-desktop-portal/portals/quickfm.portal").exists() {
+        println!(
+            "  Note: /usr/share/xdg-desktop-portal/portals/quickfm.portal is not installed yet."
+        );
+        println!(
+            "  If you built from source, install it with: sudo ./scripts/install.sh --portal-system"
+        );
+    }
+    println!("  Tip: Log out and back in once so GTK/Qt/Chromium apps pick up GTK_USE_PORTAL=1.");
+    Ok(())
 }
 
 fn quickfm_window_settings(size: Size) -> window::Settings {

@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libfontconfig1-dev pkg-config dpkg-dev binutils
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build release binary and .deb package
+        run: |
+          cargo build --release -p quickfm
+          chmod +x scripts/build-deb.sh
+          ./scripts/build-deb.sh "${{ steps.ver.outputs.version }}"
+          dpkg-deb --info dist/quickfm_${{ steps.ver.outputs.version }}_amd64.deb
+          dpkg-deb --contents dist/quickfm_${{ steps.ver.outputs.version }}_amd64.deb
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: QuickFM ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/quickfm_${{ steps.ver.outputs.version }}_amd64.deb
+            dist/quickfm_${{ steps.ver.outputs.version }}_amd64.deb.sha256
+
+      - name: Trigger APT repository rebuild (when configured)
+        env:
+          GH_TOKEN: ${{ secrets.APT_DISPATCH_TOKEN }}
+        run: |
+          if [[ -n "${GH_TOKEN:-}" ]]; then
+            gh api -X POST repos/morebrackets/apt/dispatches \
+              -f event_type=package-released \
+              -f client_payload[package]=quickfm \
+              -f client_payload[tag]=${{ steps.ver.outputs.tag }}
+          else
+            echo "APT_DISPATCH_TOKEN not set; skipping automatic dispatch (morebrackets/apt updates on schedule or manual workflow_dispatch)."
+          fi
