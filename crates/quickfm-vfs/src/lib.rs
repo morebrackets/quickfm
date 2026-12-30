@@ -7,8 +7,10 @@ pub mod sftp;
 pub mod trash_vfs;
 
 pub use archive::{
-    ArchiveFormat, ArchiveProvider, compress_paths, compress_paths_sync, extract_archive,
-    extract_archive_sync, is_browsable_archive, list_archive_dir_sync,
+    ArchiveFormat, ArchiveProvider, compress_paths, compress_paths_sync,
+    compress_paths_with_password, compress_paths_with_password_sync, extract_archive,
+    extract_archive_sync, extract_archive_with_password, extract_archive_with_password_sync,
+    is_browsable_archive, is_extractable_archive, is_password_error_msg, list_archive_dir_sync,
 };
 pub use gvfs::{GvfsProvider, list_gvfs_mounts, resolve_gvfs_mount};
 pub use local::LocalProvider;

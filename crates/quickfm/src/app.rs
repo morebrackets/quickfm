@@ -28,10 +28,11 @@ use quickfm_core::{
     RecursiveStats, SelectionState, SessionState, SidebarMode, SortColumn, SortSpec,
     SplitOrientation, StarredStore, TabSession, UndoAction, UndoJournal, ViewMode, VimAction,
     VimState, WorkspaceLayout, apply_unix_permissions, complete_path_prefix, compute_checksums,
-    compute_recursive_stats, copy_text_to_system_clipboard, default_places, entry_from_path_sync,
-    execute_bulk_rename, execute_redo, execute_undo, filename_stem_range, ipc_socket_path,
-    list_templates, load_config, load_folder_prefs, load_session, load_starred, mounted_volumes,
-    nearest_existing_ancestor, open_terminal_in, parse_octal_mode, preview_bulk_rename,
+    compute_recursive_stats, copy_text_to_system_clipboard, create_desktop_launcher,
+    default_places, entry_from_path_sync, execute_bulk_rename, execute_redo, execute_undo,
+    expand_user_path, filename_stem_range, ipc_socket_path, list_templates, load_config,
+    load_folder_prefs, load_session, load_starred, mounted_volumes, nearest_existing_ancestor,
+    open_admin_terminal_in, open_terminal_in, parse_octal_mode, preview_bulk_rename,
     query_git_status, read_files_from_system_clipboard, read_text_from_system_clipboard,
     run_ipc_server, save_config, save_folder_prefs, save_session, save_starred, sort_entries,
     spawn_job, state_dir, write_files_to_system_clipboard, zoom_percent,
@@ -51,12 +52,14 @@ use quickfm_preview::{
     QuickLookPreview, ThumbnailConfig, ThumbnailPool, ThumbnailSize, load_quick_look, save_rgba_png,
 };
 use quickfm_search::{
-    DiskNode, DuplicateGroup, FrecencyIndex, KeepStrategy, SearchHit, SearchQuery,
-    analyze_disk_usage, filter_entries, find_duplicates, search_files, select_duplicates_to_remove,
+    DiskNode, DuplicateGroup, FileTypeCategory, FrecencyIndex, KeepStrategy, SearchHit,
+    SearchQuery, SearchStreamEvent, analyze_disk_usage, filter_entries, find_duplicates,
+    select_duplicates_to_remove, spawn_search_stream,
 };
 use quickfm_vfs::{
-    ArchiveFormat, ListOptions, Location, VfsProvider, VfsRouter, compress_paths, empty_trash,
-    extract_archive, is_browsable_archive, purge_trash_ids, restore_trash_ids,
+    ArchiveFormat, ListOptions, Location, VfsError, VfsProvider, VfsRouter,
+    compress_paths_with_password, empty_trash, extract_archive_with_password, is_browsable_archive,
+    purge_trash_ids, restore_trash_ids,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -180,11 +183,22 @@ pub enum Message {
     OpenFindFilesModal,
     FindFormChanged(&'static str, String),
     FindFormToggle(&'static str, bool),
-    SearchCompleted {
+    FindFormToggleType(FileTypeCategory),
+    FindFormPickHistory(String),
+    FindFormClearHistory,
+    SearchBatchReceived {
         pane_idx: usize,
         tab_id: u64,
-        result: Result<Vec<SearchHit>, String>,
+        hits: Vec<SearchHit>,
     },
+    SearchFinished {
+        pane_idx: usize,
+        tab_id: u64,
+        total: usize,
+        cancelled: bool,
+        error: Option<String>,
+    },
+    StopSearch(usize, u64),
     OpenContainingFolder(PathBuf),
     FocusFilterBar,
     OpenBulkRenameModal,
@@ -234,8 +248,33 @@ pub enum Message {
     TrashOpFinished(Result<String, String>),
     BrowseArchive(PathBuf),
     ExtractArchiveHere(PathBuf),
+    OpenExtractToModal(PathBuf),
+    ExtractToField(&'static str, String),
+    ExtractToSubmit,
+    ArchivePasswordChanged(String),
+    ArchivePasswordSubmit,
+    OpenCompressModal,
+    CompressField(&'static str, String),
+    CompressFormat(ArchiveFormat),
+    CompressSubmit,
     CompressSelected(ArchiveFormat),
-    ArchiveOpFinished(Result<String, String>),
+    ArchiveExtractFinished {
+        archive: PathBuf,
+        dest_dir: PathBuf,
+        result: Result<String, ArchiveExtractError>,
+    },
+    ArchiveCompressFinished(Result<(PathBuf, String), String>),
+    ResetCurrentFolderPref,
+    PruneStaleFolderPrefs,
+    FolderPrefsPruned {
+        remaining: HashMap<String, FolderPreference>,
+        removed: usize,
+    },
+    OpenCreateLauncherModal,
+    LauncherField(&'static str, String),
+    LauncherTerminalToggled(bool),
+    CreateLauncherSubmit,
+    LauncherCreated(Result<PathBuf, String>),
     VolumesLoaded(Vec<VolumeDevice>),
     MountVolume(String),
     VolumeMounted(Result<PathBuf, String>),
@@ -366,6 +405,7 @@ pub enum Message {
     Redo,
     UndoFinished(Result<(UndoAction, bool), String>),
     OpenTerminal,
+    OpenAdminTerminal,
     DirectoryLoaded {
         pane_idx: usize,
         tab_id: u64,
@@ -586,6 +626,64 @@ pub struct OpenWithModalState {
 }
 
 #[derive(Debug, Clone)]
+pub enum ArchiveExtractError {
+    PasswordRequired(String),
+    Other(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct CompressModalState {
+    pub sources: Vec<PathBuf>,
+    pub dest_dir: PathBuf,
+    pub filename: String,
+    pub format: ArchiveFormat,
+    pub password: String,
+    pub confirm_password: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtractToModalState {
+    pub archive: PathBuf,
+    pub dest_dir: String,
+    pub password: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ArchivePasswordModalState {
+    pub archive: PathBuf,
+    pub dest_dir: PathBuf,
+    pub password: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateLauncherState {
+    pub name: String,
+    pub exec: String,
+    pub comment: String,
+    pub icon: String,
+    pub categories: String,
+    pub terminal: bool,
+    pub error: Option<String>,
+}
+
+impl Default for CreateLauncherState {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            exec: String::new(),
+            comment: String::new(),
+            icon: String::new(),
+            categories: "Utility;".to_string(),
+            terminal: false,
+            error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub enum ActiveModal {
     CreateDir {
         name: String,
@@ -615,6 +713,10 @@ pub enum ActiveModal {
     Shortcuts,
     ConnectServer(ConnectServerState),
     OpenWith(OpenWithModalState),
+    Compress(CompressModalState),
+    ExtractTo(ExtractToModalState),
+    ArchivePassword(ArchivePasswordModalState),
+    CreateLauncher(CreateLauncherState),
     Palette {
         mode: PaletteMode,
         query: String,
@@ -656,6 +758,7 @@ pub struct SearchTabState {
     pub root: PathBuf,
     pub matched_lines: HashMap<PathBuf, (usize, String)>,
     pub cancel: Arc<AtomicBool>,
+    pub cancelled: bool,
 }
 
 /// Pre-formatted per-entry display strings so `view()` performs zero `chrono::Local`,
@@ -2140,16 +2243,77 @@ impl QuickFm {
                     match field {
                         "gitignore" => form.respect_gitignore = checked,
                         "hidden" => form.include_hidden = checked,
+                        "global" => form.global_scope = checked,
                         _ => {}
                     }
                 }
                 Task::none()
             }
 
-            Message::SearchCompleted {
+            Message::FindFormToggleType(cat) => {
+                if let Some(ActiveModal::FindFiles(form)) = &mut self.modal {
+                    if let Some(pos) = form.file_types.iter().position(|c| *c == cat) {
+                        form.file_types.remove(pos);
+                    } else {
+                        form.file_types.push(cat);
+                    }
+                }
+                Task::none()
+            }
+
+            Message::FindFormPickHistory(query) => {
+                if let Some(ActiveModal::FindFiles(form)) = &mut self.modal {
+                    form.name_pattern = query;
+                }
+                Task::none()
+            }
+
+            Message::FindFormClearHistory => {
+                self.config.search_history.clear();
+                self.persist_config();
+                Task::none()
+            }
+
+            Message::SearchBatchReceived {
                 pane_idx,
                 tab_id,
-                result,
+                hits,
+            } => {
+                if pane_idx < 2
+                    && let Some(tab) = self.panes[pane_idx]
+                        .tabs
+                        .iter_mut()
+                        .find(|t| t.id == tab_id)
+                {
+                    if tab.search_tab.is_none() {
+                        return Task::none();
+                    }
+                    let added = hits.len();
+                    tab.entries.reserve(added);
+                    tab.display_cache.resize(tab.entries.len() + added, None);
+                    for h in hits {
+                        if let Some(ml) = h.matched_line
+                            && let Some(st) = &mut tab.search_tab
+                        {
+                            st.matched_lines.insert(h.entry.path.clone(), ml);
+                        }
+                        tab.entries.push(h.entry);
+                    }
+                    tab.rebuild_visible_cache();
+                    tab.ensure_display_cached(&mut self.assets, self.view_mode);
+                    tab.error = None;
+                    self.status_notice =
+                        Some(format!("Searching... {} match(es)", tab.entries.len()));
+                }
+                Task::none()
+            }
+
+            Message::SearchFinished {
+                pane_idx,
+                tab_id,
+                total,
+                cancelled,
+                error,
             } => {
                 if pane_idx < 2
                     && let Some(tab) = self.panes[pane_idx]
@@ -2158,31 +2322,40 @@ impl QuickFm {
                         .find(|t| t.id == tab_id)
                 {
                     tab.loading = false;
-                    match result {
-                        Ok(hits) => {
-                            let count = hits.len();
-                            let mut entries = Vec::with_capacity(count);
-                            let mut matched_lines = HashMap::new();
-                            for h in hits {
-                                if let Some(ml) = h.matched_line {
-                                    matched_lines.insert(h.entry.path.clone(), ml);
-                                }
-                                entries.push(h.entry);
-                            }
-                            tab.entries = entries;
-                            tab.reset_display_cache();
-                            tab.ensure_display_cached(&mut self.assets, self.view_mode);
-                            tab.error = None;
-                            if let Some(st) = &mut tab.search_tab {
-                                st.matched_lines = matched_lines;
-                            }
-                            self.status_notice =
-                                Some(format!("Search finished: {count} match(es)"));
+                    if let Some(err) = error {
+                        tab.error = Some(err.clone());
+                        self.status_notice = Some(format!("Search error: {err}"));
+                    } else {
+                        let was_cancelled =
+                            cancelled || tab.search_tab.as_ref().is_some_and(|st| st.cancelled);
+                        if let Some(st) = &mut tab.search_tab {
+                            st.cancelled = was_cancelled;
                         }
-                        Err(err) => {
-                            tab.error = Some(err);
-                        }
+                        let shown = tab.entries.len().max(total);
+                        self.status_notice = Some(if was_cancelled {
+                            format!("Search stopped: {shown} match(es)")
+                        } else {
+                            format!("Search finished: {shown} match(es)")
+                        });
                     }
+                }
+                Task::none()
+            }
+
+            Message::StopSearch(pane_idx, tab_id) => {
+                if pane_idx < 2
+                    && let Some(tab) = self.panes[pane_idx]
+                        .tabs
+                        .iter_mut()
+                        .find(|t| t.id == tab_id)
+                {
+                    if let Some(st) = &mut tab.search_tab {
+                        st.cancel.store(true, Ordering::Relaxed);
+                        st.cancelled = true;
+                    }
+                    tab.loading = false;
+                    self.status_notice =
+                        Some(format!("Search stopped: {} match(es)", tab.entries.len()));
                 }
                 Task::none()
             }
@@ -2686,30 +2859,176 @@ impl QuickFm {
 
             Message::ExtractArchiveHere(archive) => {
                 self.context_menu = None;
-                let parent = archive
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| self.active_tab().current_dir().to_path_buf());
+                let dest = default_extract_dest(&archive, self.active_tab().current_dir());
                 let stem_name = archive
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "extracted".into());
-                let (_, stem_end) = filename_stem_range(&stem_name, false);
-                let folder_name: String = stem_name.chars().take(stem_end).collect();
-                let dest = parent.join(if folder_name.is_empty() {
-                    "extracted".to_string()
-                } else {
-                    folder_name
-                });
+                    .unwrap_or_else(|| "archive".into());
                 self.status_notice = Some(format!("Extracting {stem_name}..."));
+                spawn_extract_task(archive, dest, None)
+            }
+
+            Message::OpenExtractToModal(archive) => {
+                self.context_menu = None;
+                self.dropdown = None;
+                let default_dest = default_extract_dest(&archive, self.active_tab().current_dir());
+                self.modal = Some(ActiveModal::ExtractTo(ExtractToModalState {
+                    archive,
+                    dest_dir: default_dest.display().to_string(),
+                    password: String::new(),
+                    error: None,
+                }));
+                operation::focus(Id::new(MODAL_INPUT_ID))
+            }
+
+            Message::ExtractToField(field, val) => {
+                if let Some(ActiveModal::ExtractTo(st)) = &mut self.modal {
+                    match field {
+                        "dest" => st.dest_dir = val,
+                        "password" => st.password = val,
+                        _ => {}
+                    }
+                    st.error = None;
+                }
+                Task::none()
+            }
+
+            Message::ExtractToSubmit => {
+                let Some(ActiveModal::ExtractTo(mut st)) = self.modal.take() else {
+                    return Task::none();
+                };
+                let trimmed = st.dest_dir.trim();
+                if trimmed.is_empty() {
+                    st.error = Some("Destination path cannot be empty".into());
+                    self.modal = Some(ActiveModal::ExtractTo(st));
+                    return Task::none();
+                }
+                let dest = expand_user_path(trimmed);
+                let pw = (!st.password.is_empty()).then_some(st.password);
+                self.status_notice = Some(format!("Extracting to {}...", dest.display()));
+                spawn_extract_task(st.archive, dest, pw)
+            }
+
+            Message::ArchivePasswordChanged(val) => {
+                if let Some(ActiveModal::ArchivePassword(st)) = &mut self.modal {
+                    st.password = val;
+                    st.error = None;
+                }
+                Task::none()
+            }
+
+            Message::ArchivePasswordSubmit => {
+                let Some(ActiveModal::ArchivePassword(mut st)) = self.modal.take() else {
+                    return Task::none();
+                };
+                if st.password.is_empty() {
+                    st.error = Some("Please enter a password".into());
+                    self.modal = Some(ActiveModal::ArchivePassword(st));
+                    return Task::none();
+                }
+                self.status_notice = Some("Unlocking & extracting archive...".into());
+                spawn_extract_task(st.archive, st.dest_dir, Some(st.password))
+            }
+
+            Message::OpenCompressModal => {
+                self.context_menu = None;
+                self.dropdown = None;
+                let ordered = self.active_tab().visible_paths();
+                let sources = self.active_tab().selection.effective_targets(&ordered);
+                if sources.is_empty() {
+                    self.status_notice = Some("Select one or more items to compress".into());
+                    return Task::none();
+                }
+                let dest_dir = self.active_tab().current_dir().to_path_buf();
+                let filename = if sources.len() == 1 {
+                    sources[0]
+                        .file_stem()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "archive".into())
+                } else {
+                    "archive".to_string()
+                };
+                self.modal = Some(ActiveModal::Compress(CompressModalState {
+                    sources,
+                    dest_dir,
+                    filename,
+                    format: ArchiveFormat::Zip,
+                    password: String::new(),
+                    confirm_password: String::new(),
+                    error: None,
+                }));
+                operation::focus(Id::new(MODAL_INPUT_ID))
+            }
+
+            Message::CompressField(field, val) => {
+                if let Some(ActiveModal::Compress(st)) = &mut self.modal {
+                    match field {
+                        "name" => st.filename = val,
+                        "password" => st.password = val,
+                        "confirm" => st.confirm_password = val,
+                        _ => {}
+                    }
+                    st.error = None;
+                }
+                Task::none()
+            }
+
+            Message::CompressFormat(fmt) => {
+                if let Some(ActiveModal::Compress(st)) = &mut self.modal {
+                    st.format = fmt;
+                    if !fmt.supports_password() {
+                        st.password.clear();
+                        st.confirm_password.clear();
+                    }
+                    st.error = None;
+                }
+                Task::none()
+            }
+
+            Message::CompressSubmit => {
+                let Some(ActiveModal::Compress(mut st)) = self.modal.take() else {
+                    return Task::none();
+                };
+                let trimmed = st.filename.trim();
+                if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') {
+                    st.error = Some("Enter a valid archive filename".into());
+                    self.modal = Some(ActiveModal::Compress(st));
+                    return Task::none();
+                }
+                let pw = if st.format.supports_password() && !st.password.is_empty() {
+                    if st.password != st.confirm_password {
+                        st.error = Some("Passwords do not match".into());
+                        self.modal = Some(ActiveModal::Compress(st));
+                        return Task::none();
+                    }
+                    Some(st.password)
+                } else {
+                    None
+                };
+
+                let ext_suffix = format!(".{}", st.format.extension());
+                let final_name = if trimmed.to_ascii_lowercase().ends_with(&ext_suffix) {
+                    trimmed.to_string()
+                } else {
+                    format!("{trimmed}{ext_suffix}")
+                };
+                let out = st.dest_dir.join(final_name);
+                let count = st.sources.len();
+                let fmt = st.format;
+                let sources = st.sources;
+                self.status_notice = Some(format!("Compressing {count} item(s)..."));
                 Task::perform(
                     async move {
-                        extract_archive(archive, dest.clone())
+                        compress_paths_with_password(sources, out, fmt, pw)
                             .await
-                            .map(|n| format!("Extracted {n} item(s) into {}", dest.display()))
+                            .map(|p| {
+                                let msg = format!("Created archive {}", p.display());
+                                (p, msg)
+                            })
                             .map_err(|e| e.to_string())
                     },
-                    Message::ArchiveOpFinished,
+                    Message::ArchiveCompressFinished,
                 )
             }
 
@@ -2733,22 +3052,205 @@ impl QuickFm {
                 self.status_notice = Some(format!("Compressing {} item(s)...", sources.len()));
                 Task::perform(
                     async move {
-                        compress_paths(sources, out, fmt)
+                        compress_paths_with_password(sources, out, fmt, None)
                             .await
-                            .map(|p| format!("Created archive {}", p.display()))
+                            .map(|p| {
+                                let msg = format!("Created archive {}", p.display());
+                                (p, msg)
+                            })
                             .map_err(|e| e.to_string())
                     },
-                    Message::ArchiveOpFinished,
+                    Message::ArchiveCompressFinished,
                 )
             }
 
-            Message::ArchiveOpFinished(res) => {
+            Message::ArchiveExtractFinished {
+                archive,
+                dest_dir,
+                result,
+            } => match result {
+                Ok(msg) => {
+                    if self.config.select_after_operation {
+                        self.pending_select_paths = vec![dest_dir];
+                    }
+                    self.status_notice = Some(msg);
+                    self.reload_all_tabs()
+                }
+                Err(ArchiveExtractError::PasswordRequired(err_msg)) => {
+                    self.status_notice = Some(err_msg.clone());
+                    self.modal = Some(ActiveModal::ArchivePassword(ArchivePasswordModalState {
+                        archive,
+                        dest_dir,
+                        password: String::new(),
+                        error: Some(err_msg),
+                    }));
+                    operation::focus(Id::new(MODAL_INPUT_ID))
+                }
+                Err(ArchiveExtractError::Other(e)) => {
+                    self.status_notice = Some(format!("Archive error: {e}"));
+                    Task::none()
+                }
+            },
+
+            Message::ArchiveCompressFinished(res) => {
                 match res {
-                    Ok(msg) => self.status_notice = Some(msg),
+                    Ok((out_path, msg)) => {
+                        if self.config.select_after_operation {
+                            self.pending_select_paths = vec![out_path];
+                        }
+                        self.status_notice = Some(msg);
+                    }
                     Err(e) => self.status_notice = Some(format!("Archive error: {e}")),
                 }
                 self.reload_all_tabs()
             }
+
+            Message::ResetCurrentFolderPref => {
+                self.dropdown = None;
+                let key = self
+                    .active_tab()
+                    .current_dir()
+                    .to_string_lossy()
+                    .into_owned();
+                let had_override = self.folder_prefs.folders.remove(&key).is_some();
+                self.view_mode = self.config.default_view_mode;
+                self.sort = self.config.sort_spec();
+                self.show_hidden = self.config.show_hidden;
+                self.prefetcher.update_settings(self.prefetch_settings());
+                if had_override {
+                    let store = self.folder_prefs.clone();
+                    let prof = self.profile.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let _ = save_folder_prefs(prof.as_deref(), &store);
+                    });
+                }
+                self.status_notice = Some(if had_override {
+                    "Reset folder view settings to global defaults".into()
+                } else {
+                    "Applied global default view settings to current folder".into()
+                });
+                let p = self.active_pane;
+                let idx = self.panes[p].active_tab;
+                self.reload_tab(p, idx, true)
+            }
+
+            Message::PruneStaleFolderPrefs => {
+                self.dropdown = None;
+                let mut store = self.folder_prefs.clone();
+                self.status_notice = Some("Checking saved folder settings...".into());
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let removed = store.prune_missing();
+                            (store.folders, removed)
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    |(remaining, removed)| Message::FolderPrefsPruned { remaining, removed },
+                )
+            }
+
+            Message::FolderPrefsPruned { remaining, removed } => {
+                if removed > 0 {
+                    self.folder_prefs.folders = remaining;
+                    let store = self.folder_prefs.clone();
+                    let prof = self.profile.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let _ = save_folder_prefs(prof.as_deref(), &store);
+                    });
+                    self.status_notice =
+                        Some(format!("Pruned {removed} stale per-folder view setting(s)"));
+                } else {
+                    self.status_notice =
+                        Some("All saved per-folder settings are up to date".into());
+                }
+                Task::none()
+            }
+
+            Message::OpenCreateLauncherModal => {
+                self.context_menu = None;
+                self.dropdown = None;
+                self.modal = Some(ActiveModal::CreateLauncher(CreateLauncherState::default()));
+                operation::focus(Id::new(MODAL_INPUT_ID))
+            }
+
+            Message::LauncherField(field, val) => {
+                if let Some(ActiveModal::CreateLauncher(st)) = &mut self.modal {
+                    match field {
+                        "name" => st.name = val,
+                        "exec" => st.exec = val,
+                        "comment" => st.comment = val,
+                        "icon" => st.icon = val,
+                        "categories" => st.categories = val,
+                        _ => {}
+                    }
+                    st.error = None;
+                }
+                Task::none()
+            }
+
+            Message::LauncherTerminalToggled(checked) => {
+                if let Some(ActiveModal::CreateLauncher(st)) = &mut self.modal {
+                    st.terminal = checked;
+                }
+                Task::none()
+            }
+
+            Message::CreateLauncherSubmit => {
+                let Some(ActiveModal::CreateLauncher(mut st)) = self.modal.take() else {
+                    return Task::none();
+                };
+                if st.name.trim().is_empty() {
+                    st.error = Some("Launcher name is required".into());
+                    self.modal = Some(ActiveModal::CreateLauncher(st));
+                    return Task::none();
+                }
+                if st.exec.trim().is_empty() {
+                    st.error = Some("Command (Exec) is required".into());
+                    self.modal = Some(ActiveModal::CreateLauncher(st));
+                    return Task::none();
+                }
+                let dir = self.active_tab().current_dir().to_path_buf();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            create_desktop_launcher(
+                                &dir,
+                                &st.name,
+                                &st.exec,
+                                &st.comment,
+                                &st.icon,
+                                &st.categories,
+                                st.terminal,
+                            )
+                            .map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    Message::LauncherCreated,
+                )
+            }
+
+            Message::LauncherCreated(res) => match res {
+                Ok(path) => {
+                    if self.config.select_after_operation {
+                        self.pending_select_paths = vec![path.clone()];
+                    }
+                    self.status_notice = Some(format!(
+                        "Created desktop launcher {}",
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.display().to_string())
+                    ));
+                    self.reload_all_tabs()
+                }
+                Err(e) => {
+                    self.status_notice = Some(format!("Failed to create launcher: {e}"));
+                    Task::none()
+                }
+            },
 
             Message::VolumesLoaded(vols) => {
                 self.volumes = vols;
@@ -4669,6 +5171,22 @@ impl QuickFm {
                             ..st
                         }));
                     }
+                    ActiveModal::Compress(st) => {
+                        self.modal = Some(ActiveModal::Compress(st));
+                        return self.update(Message::CompressSubmit);
+                    }
+                    ActiveModal::ExtractTo(st) => {
+                        self.modal = Some(ActiveModal::ExtractTo(st));
+                        return self.update(Message::ExtractToSubmit);
+                    }
+                    ActiveModal::ArchivePassword(st) => {
+                        self.modal = Some(ActiveModal::ArchivePassword(st));
+                        return self.update(Message::ArchivePasswordSubmit);
+                    }
+                    ActiveModal::CreateLauncher(st) => {
+                        self.modal = Some(ActiveModal::CreateLauncher(st));
+                        return self.update(Message::CreateLauncherSubmit);
+                    }
                     ActiveModal::QuickLook { .. }
                     | ActiveModal::BulkRename(_)
                     | ActiveModal::Properties(_)
@@ -4823,6 +5341,22 @@ impl QuickFm {
                 match open_terminal_in(&dir, override_cmd.as_deref()) {
                     Ok(bin) => {
                         self.status_notice = Some(format!("Opened terminal ({bin})"));
+                    }
+                    Err(e) => {
+                        self.status_notice = Some(e.to_string());
+                    }
+                }
+                Task::none()
+            }
+
+            Message::OpenAdminTerminal => {
+                self.context_menu = None;
+                self.dropdown = None;
+                let dir = self.active_tab().current_dir().to_path_buf();
+                let override_cmd = self.config.terminal.clone();
+                match open_admin_terminal_in(&dir, override_cmd.as_deref()) {
+                    Ok(bin) => {
+                        self.status_notice = Some(format!("Opened admin terminal ({bin})"));
                     }
                     Err(e) => {
                         self.status_notice = Some(e.to_string());
@@ -5292,6 +5826,10 @@ impl QuickFm {
                     | ActiveModal::SaveWorkspace { .. }
                     | ActiveModal::RenameBookmark { .. }
                     | ActiveModal::FindFiles(_)
+                    | ActiveModal::Compress(_)
+                    | ActiveModal::ExtractTo(_)
+                    | ActiveModal::ArchivePassword(_)
+                    | ActiveModal::CreateLauncher(_)
             )
         ) {
             return match shortcut {
@@ -6038,15 +6576,33 @@ impl QuickFm {
     }
 
     fn start_find_files_tab(&mut self, form: FindFilesForm) -> Task<Message> {
-        let root = self.active_tab().current_dir().to_path_buf();
+        let root = if form.global_scope {
+            fallback_home_dir()
+        } else {
+            self.active_tab().current_dir().to_path_buf()
+        };
         let pane_idx = self.active_pane;
         let id = self.next_tab_id;
         self.next_tab_id += 1;
 
-        let label = if !form.name_pattern.trim().is_empty() {
-            form.name_pattern.trim().to_string()
+        let trimmed_name = form.name_pattern.trim().to_string();
+        if !trimmed_name.is_empty() {
+            self.config.search_history.retain(|s| s != &trimmed_name);
+            self.config.search_history.insert(0, trimmed_name.clone());
+            self.config.search_history.truncate(20);
+            self.persist_config();
+        }
+
+        let label = if !trimmed_name.is_empty() {
+            trimmed_name
         } else if !form.content_regex.trim().is_empty() {
             format!("/{}/", form.content_regex.trim())
+        } else if !form.file_types.is_empty() {
+            form.file_types
+                .iter()
+                .map(|c| c.label())
+                .collect::<Vec<_>>()
+                .join(", ")
         } else {
             "*".to_string()
         };
@@ -6058,6 +6614,7 @@ impl QuickFm {
             root: root.clone(),
             matched_lines: HashMap::new(),
             cancel: Arc::clone(&cancel),
+            cancelled: false,
         });
         tab.loading = true;
         self.panes[pane_idx].tabs.push(tab);
@@ -6067,6 +6624,7 @@ impl QuickFm {
             root,
             name_pattern: form.name_pattern,
             content_regex: Some(form.content_regex).filter(|s| !s.trim().is_empty()),
+            file_types: form.file_types,
             min_size: form
                 .min_size_kb
                 .trim()
@@ -6086,13 +6644,36 @@ impl QuickFm {
         };
 
         self.status_notice = Some("Searching...".to_string());
-        Task::perform(search_files(query, cancel), move |result| {
-            Message::SearchCompleted {
-                pane_idx,
-                tab_id: id,
-                result,
+        let search_stream = stream::channel(64, async move |mut output| {
+            let mut rx = spawn_search_stream(query, cancel);
+            while let Some(ev) = rx.recv().await {
+                let msg = match ev {
+                    SearchStreamEvent::Batch(hits) => Message::SearchBatchReceived {
+                        pane_idx,
+                        tab_id: id,
+                        hits,
+                    },
+                    SearchStreamEvent::Done { total, cancelled } => Message::SearchFinished {
+                        pane_idx,
+                        tab_id: id,
+                        total,
+                        cancelled,
+                        error: None,
+                    },
+                    SearchStreamEvent::Error(err) => Message::SearchFinished {
+                        pane_idx,
+                        tab_id: id,
+                        total: 0,
+                        cancelled: false,
+                        error: Some(err),
+                    },
+                };
+                if output.send(msg).await.is_err() {
+                    break;
+                }
             }
-        })
+        });
+        Task::run(search_stream, std::convert::identity)
     }
 
     fn request_preview_for_selected(&mut self) -> Task<Message> {
@@ -6583,6 +7164,45 @@ fn send_conflict_resolution(conflict: &PendingConflict, action: ConflictAction) 
             apply_to_all: conflict.apply_to_all,
         });
     }
+}
+
+fn default_extract_dest(archive: &Path, fallback_dir: &Path) -> PathBuf {
+    let parent = archive
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| fallback_dir.to_path_buf());
+    let stem_name = archive
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "extracted".into());
+    let (_, stem_end) = filename_stem_range(&stem_name, false);
+    let folder_name: String = stem_name.chars().take(stem_end).collect();
+    parent.join(if folder_name.is_empty() {
+        "extracted".to_string()
+    } else {
+        folder_name
+    })
+}
+
+fn spawn_extract_task(archive: PathBuf, dest: PathBuf, password: Option<String>) -> Task<Message> {
+    let archive_ret = archive.clone();
+    let dest_ret = dest.clone();
+    Task::perform(
+        async move {
+            extract_archive_with_password(archive, dest.clone(), password)
+                .await
+                .map(|n| format!("Extracted {n} item(s) into {}", dest.display()))
+                .map_err(|e| match e {
+                    VfsError::PasswordRequired(msg) => ArchiveExtractError::PasswordRequired(msg),
+                    other => ArchiveExtractError::Other(other.to_string()),
+                })
+        },
+        move |result| Message::ArchiveExtractFinished {
+            archive: archive_ret,
+            dest_dir: dest_ret,
+            result,
+        },
+    )
 }
 
 fn job_event_stream() -> impl iced::futures::Stream<Item = UiJobEvent> {

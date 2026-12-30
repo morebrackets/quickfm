@@ -80,13 +80,38 @@ impl QuickFm {
         }
         let body = body_row;
 
-        let mut layout = column![
-            toolbar,
-            rule::horizontal(1).style(ui_theme::hairline_rule),
-            body
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill);
+        let mut layout = column![].width(Length::Fill).height(Length::Fill);
+
+        if quickfm_core::is_running_as_root() {
+            layout = layout
+                .push(
+                    container(
+                        row![
+                            text("Running as Administrator (root) — file operations can modify system files")
+                                .size(12)
+                                .style(|t: &Theme| text::Style {
+                                    color: Some(UiPalette::from_theme(t).danger),
+                                }),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([5, 14])
+                    .width(Length::Fill)
+                    .style(|t: &Theme| {
+                        let pal = UiPalette::from_theme(t);
+                        container::Style {
+                            background: Some(Background::Color(pal.danger_soft)),
+                            ..Default::default()
+                        }
+                    }),
+                )
+                .push(rule::horizontal(1).style(ui_theme::hairline_rule));
+        }
+
+        layout = layout
+            .push(toolbar)
+            .push(rule::horizontal(1).style(ui_theme::hairline_rule))
+            .push(body);
 
         if self.terminal_drawer_open
             && let Some(term) = &self.embedded_terminal
@@ -1213,13 +1238,17 @@ fn view_file_pane<'a>(app: &'a QuickFm, pane_idx: usize, tab: &'a Tab) -> Elemen
         return view_miller_columns(app, pane_idx, tab);
     }
 
-    let content: Element<'a, Message> = if tab.loading {
+    let content: Element<'a, Message> = if tab.loading && tab.visible_indices.is_empty() {
         container(
-            text("Loading folder...")
-                .size(13.5)
-                .style(|t: &Theme| text::Style {
-                    color: Some(UiPalette::from_theme(t).text_muted),
-                }),
+            text(if tab.search_tab.is_some() {
+                "Searching..."
+            } else {
+                "Loading folder..."
+            })
+            .size(13.5)
+            .style(|t: &Theme| text::Style {
+                color: Some(UiPalette::from_theme(t).text_muted),
+            }),
         )
         .center_x(Length::Fill)
         .center_y(Length::Fill)
@@ -1332,7 +1361,60 @@ fn view_file_pane<'a>(app: &'a QuickFm, pane_idx: usize, tab: &'a Tab) -> Elemen
 
     let mut pane_col = column![].width(Length::Fill).height(Length::Fill);
 
-    if matches!(tab.location, Location::Recent) {
+    if let Some(st) = &tab.search_tab {
+        let count = tab.entries.len();
+        let status_label = if tab.loading {
+            format!(
+                "Searching '{}' in {} — {count} match(es) so far...",
+                st.label,
+                st.root.display()
+            )
+        } else if st.cancelled {
+            format!(
+                "Stopped search '{}' in {} — {count} match(es)",
+                st.label,
+                st.root.display()
+            )
+        } else {
+            format!(
+                "Search '{}' in {} — {count} match(es)",
+                st.label,
+                st.root.display()
+            )
+        };
+
+        let mut banner_row = row![
+            icon(UiIcon::Search, 14.5, IconTone::Accent),
+            text(status_label).size(12.5),
+            space::horizontal(),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        if tab.loading {
+            banner_row = banner_row.push(
+                button(text("Stop").size(12))
+                    .padding([4, 12])
+                    .style(ui_theme::danger_cta_btn)
+                    .on_press(Message::StopSearch(pane_idx, tab.id)),
+            );
+        }
+        banner_row = banner_row.push(
+            button(text("New Search...").size(12))
+                .padding([4, 10])
+                .style(ui_theme::secondary_cta_btn)
+                .on_press(Message::OpenFindFilesModal),
+        );
+
+        pane_col = pane_col
+            .push(
+                container(banner_row)
+                    .padding([7, 14])
+                    .width(Length::Fill)
+                    .style(ui_theme::tab_strip_surface),
+            )
+            .push(rule::horizontal(1).style(ui_theme::hairline_rule));
+    } else if matches!(tab.location, Location::Recent) {
         pane_col = pane_col
             .push(
                 container(

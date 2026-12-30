@@ -31,9 +31,9 @@ pub use config::{
     AppConfig, FolderPreference, FolderPreferencesStore, KeymapMode, MAX_ZOOM_LEVEL,
     MIN_ZOOM_LEVEL, PaneSession, SessionState, SidebarMode, SplitOrientation, TabSession, ViewMode,
     WorkspaceLayout, config_dir, config_path, detect_terminal, folder_prefs_path, load_config,
-    load_config_from, load_folder_prefs, load_session, load_session_from, open_terminal_in,
-    save_config, save_config_to, save_folder_prefs, save_session, save_session_to, session_path,
-    state_dir, zoom_factor, zoom_percent,
+    load_config_from, load_folder_prefs, load_session, load_session_from, open_admin_terminal_in,
+    open_terminal_in, save_config, save_config_to, save_folder_prefs, save_session,
+    save_session_to, session_path, state_dir, zoom_factor, zoom_percent,
 };
 pub use entry::{
     AccessLevel, EntryKind, FileEntry, SortColumn, SortOrder, SortSpec, format_unix_mode,
@@ -42,10 +42,11 @@ pub use entry::{
 pub use error::CoreError;
 pub use fs::{
     DirectoryListing, classify_metadata_access, classify_unix_access, complete_path_prefix,
-    create_directory, create_empty_file, create_from_template, create_symlink, delete_entry,
-    entry_from_path_sync, expand_user_path, filename_stem_range, list_directory,
-    list_directory_filtered, list_directory_sync, list_directory_sync_filtered,
-    nearest_existing_ancestor, rename_entry, unique_auto_rename_path, validate_entry_name,
+    create_desktop_launcher, create_directory, create_empty_file, create_from_template,
+    create_symlink, delete_entry, entry_from_path_sync, expand_user_path, filename_stem_range,
+    format_desktop_launcher, is_running_as_root, list_directory, list_directory_filtered,
+    list_directory_sync, list_directory_sync_filtered, nearest_existing_ancestor, rename_entry,
+    unique_auto_rename_path, validate_entry_name,
 };
 pub use git::{GitFileStatus, GitRepoStatus, find_git_root, parse_porcelain_z, query_git_status};
 pub use history::NavigationHistory;

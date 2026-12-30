@@ -52,7 +52,8 @@ pub fn resolve_gvfs_mount_in(
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
         let matches_scheme = name.starts_with(&format!("{scheme}:"))
             || (scheme == "smb" && name.starts_with("smb-share:"));
-        if matches_scheme && name.contains(&host_only) {
+        let matches_host = host_only.is_empty() || name.contains(&host_only);
+        if matches_scheme && matches_host {
             let trimmed = path.trim_start_matches('/');
             let candidate = if trimmed.is_empty() {
                 entry.path()
@@ -82,41 +83,47 @@ fn gvfs_runtime_dir() -> Option<PathBuf> {
 #[async_trait]
 impl VfsProvider for GvfsProvider {
     async fn list(&self, loc: &Location, opts: ListOptions) -> Result<DirectoryListing, VfsError> {
-        let local_path = resolve_or_mount(loc)?;
+        let local_path = resolve_or_mount_async(loc.clone()).await?;
         self.local.list(&Location::Local(local_path), opts).await
     }
 
     async fn metadata(&self, loc: &Location) -> Result<FileEntry, VfsError> {
-        let local_path = resolve_or_mount(loc)?;
+        let local_path = resolve_or_mount_async(loc.clone()).await?;
         self.local.metadata(&Location::Local(local_path)).await
     }
 
     async fn read_stream(&self, loc: &Location) -> Result<BoxAsyncRead, VfsError> {
-        let local_path = resolve_or_mount(loc)?;
+        let local_path = resolve_or_mount_async(loc.clone()).await?;
         self.local.read_stream(&Location::Local(local_path)).await
     }
 
     async fn create_dir(&self, parent: &Location, name: &str) -> Result<Location, VfsError> {
-        let local_path = resolve_or_mount(parent)?;
+        let local_path = resolve_or_mount_async(parent.clone()).await?;
         self.local
             .create_dir(&Location::Local(local_path), name)
             .await
     }
 
     async fn rename(&self, from: &Location, to: &Location) -> Result<(), VfsError> {
-        let f = resolve_or_mount(from)?;
-        let t = resolve_or_mount(to)?;
+        let f = resolve_or_mount_async(from.clone()).await?;
+        let t = resolve_or_mount_async(to.clone()).await?;
         self.local
             .rename(&Location::Local(f), &Location::Local(t))
             .await
     }
 
     async fn remove(&self, loc: &Location, permanent: bool) -> Result<(), VfsError> {
-        let local_path = resolve_or_mount(loc)?;
+        let local_path = resolve_or_mount_async(loc.clone()).await?;
         self.local
             .remove(&Location::Local(local_path), permanent)
             .await
     }
+}
+
+async fn resolve_or_mount_async(loc: Location) -> Result<PathBuf, VfsError> {
+    tokio::task::spawn_blocking(move || resolve_or_mount(&loc))
+        .await
+        .map_err(|e| VfsError::Remote(e.to_string()))?
 }
 
 fn resolve_or_mount(loc: &Location) -> Result<PathBuf, VfsError> {
@@ -157,6 +164,11 @@ mod tests {
 
         let resolved = resolve_gvfs_mount_in(&root, "smb", "nas.local", "/movies").unwrap();
         assert_eq!(resolved, share.join("movies"));
+
+        let admin_mount = root.join("admin:host=localhost");
+        std::fs::create_dir_all(admin_mount.join("etc")).unwrap();
+        let resolved_admin = resolve_gvfs_mount_in(&root, "admin", "", "/etc").unwrap();
+        assert_eq!(resolved_admin, admin_mount.join("etc"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -75,6 +75,26 @@ pub fn view_preferences_modal<'a>(
                 .label("Automatically select newly created, pasted, or extracted files")
                 .on_toggle(|b| Message::PrefToggle("select_after_op", b))
                 .size(16),
+            rule::horizontal(1).style(ui_theme::hairline_rule),
+            pref_heading("PER-FOLDER VIEW SETTINGS"),
+            row![
+                text(format!(
+                    "{} saved folder view override(s)",
+                    app.folder_prefs.folders.len()
+                ))
+                .size(12.5),
+                space::horizontal(),
+                button(text("Reset Current Folder").size(11.5))
+                    .padding([4, 10])
+                    .style(ui_theme::secondary_cta_btn)
+                    .on_press(Message::ResetCurrentFolderPref),
+                button(text("Prune Stale Entries").size(11.5))
+                    .padding([4, 10])
+                    .style(ui_theme::secondary_cta_btn)
+                    .on_press(Message::PruneStaleFolderPrefs),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         ]
         .spacing(10)
         .into(),

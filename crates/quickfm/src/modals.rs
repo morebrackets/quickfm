@@ -1,5 +1,6 @@
 use crate::app::{
-    ActiveDropdown, ActiveModal, ConnectServerState, ContextMenuState, Message, OpenWithModalState,
+    ActiveDropdown, ActiveModal, ArchivePasswordModalState, CompressModalState, ConnectServerState,
+    ContextMenuState, CreateLauncherState, ExtractToModalState, Message, OpenWithModalState,
     PendingConflict, QuickFm, ServerProtocol,
 };
 use crate::palette::{
@@ -19,7 +20,7 @@ use iced::widget::{
 use iced::{Alignment, Background, Color, Element, Length, Padding, Point, Theme};
 use quickfm_core::{ConflictAction, FileTemplate, KeymapMode};
 use quickfm_linux::{CustomAction, DesktopApp, apps_for_mime};
-use quickfm_vfs::{ArchiveFormat, is_browsable_archive};
+use quickfm_vfs::{ArchiveFormat, is_browsable_archive, is_extractable_archive};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -37,7 +38,11 @@ pub fn view_modal_overlay<'a>(
             selected,
         } => return view_palette_overlay(app, *mode, query, *selected),
         ActiveModal::FindFiles(form) => {
-            return view_find_files_modal(form, app.active_tab().current_dir());
+            return view_find_files_modal(
+                form,
+                app.active_tab().current_dir(),
+                &app.config.search_history,
+            );
         }
         ActiveModal::QuickLook { zoom } => {
             return view_quick_look_modal(app.preview_data.as_ref(), app.preview_loading, *zoom);
@@ -53,6 +58,10 @@ pub fn view_modal_overlay<'a>(
         ActiveModal::Shortcuts => return view_shortcuts_modal(),
         ActiveModal::ConnectServer(state) => return view_connect_server_modal(app, state),
         ActiveModal::OpenWith(state) => return view_open_with_modal(app, state),
+        ActiveModal::Compress(state) => return view_compress_modal(state),
+        ActiveModal::ExtractTo(state) => return view_extract_to_modal(state),
+        ActiveModal::ArchivePassword(state) => return view_archive_password_modal(state),
+        ActiveModal::CreateLauncher(state) => return view_create_launcher_modal(state),
         _ => {}
     }
 
@@ -203,7 +212,11 @@ pub fn view_modal_overlay<'a>(
         | ActiveModal::Preferences(_)
         | ActiveModal::Shortcuts
         | ActiveModal::ConnectServer(_)
-        | ActiveModal::OpenWith(_) => space().into(),
+        | ActiveModal::OpenWith(_)
+        | ActiveModal::Compress(_)
+        | ActiveModal::ExtractTo(_)
+        | ActiveModal::ArchivePassword(_)
+        | ActiveModal::CreateLauncher(_) => space().into(),
     };
 
     let _ = templates;
@@ -489,27 +502,30 @@ pub fn view_context_menu<'a>(
             }
         }
         items = items.push(menu_divider());
-        if is_browsable_archive(target) {
-            items = items.push(menu_item(
-                "Browse Archive",
-                None,
-                Message::BrowseArchive(target.clone()),
-            ));
+        if is_extractable_archive(target) {
+            if is_browsable_archive(target) {
+                items = items.push(menu_item(
+                    "Browse Archive",
+                    None,
+                    Message::BrowseArchive(target.clone()),
+                ));
+            }
             items = items.push(menu_item(
                 "Extract Here",
                 None,
                 Message::ExtractArchiveHere(target.clone()),
             ));
+            items = items.push(menu_item(
+                "Extract To...",
+                None,
+                Message::OpenExtractToModal(target.clone()),
+            ));
         } else {
+            items = items.push(menu_item("Compress...", None, Message::OpenCompressModal));
             items = items.push(menu_item(
                 "Compress to .zip",
                 None,
                 Message::CompressSelected(ArchiveFormat::Zip),
-            ));
-            items = items.push(menu_item(
-                "Compress to .tar.zst",
-                None,
-                Message::CompressSelected(ArchiveFormat::TarZst),
             ));
         }
         items = items.push(menu_divider());
@@ -548,6 +564,11 @@ pub fn view_context_menu<'a>(
             Some("F4"),
             Message::OpenTerminal,
         ));
+        items = items.push(menu_item(
+            "Open in Admin Terminal",
+            None,
+            Message::OpenAdminTerminal,
+        ));
     } else {
         items = items.push(menu_item(
             "New Folder...",
@@ -558,6 +579,11 @@ pub fn view_context_menu<'a>(
             "New Empty File...",
             None,
             Message::OpenCreateFileModal(None),
+        ));
+        items = items.push(menu_item(
+            "New Desktop Launcher...",
+            None,
+            Message::OpenCreateLauncherModal,
         ));
         if !templates.is_empty() {
             items = items.push(menu_divider());
@@ -609,6 +635,11 @@ pub fn view_context_menu<'a>(
             "Open in Terminal",
             Some("F4"),
             Message::OpenTerminal,
+        ));
+        items = items.push(menu_item(
+            "Open in Admin Terminal",
+            None,
+            Message::OpenAdminTerminal,
         ));
         items = items.push(menu_item("Refresh", Some("F5"), Message::Refresh));
     }
@@ -861,8 +892,20 @@ pub fn view_dropdown_overlay<'a>(
                 None,
                 Message::ToggleGroupByKind,
             ));
-            let x = (app.window_size.width - 220.0 - 12.0).max(12.0);
-            (220.0, x, 118.0)
+            list = list.push(menu_divider());
+            list = list.push(section_heading("FOLDER VIEW SETTINGS"));
+            list = list.push(menu_item(
+                "Reset Folder to Defaults",
+                None,
+                Message::ResetCurrentFolderPref,
+            ));
+            list = list.push(menu_item(
+                "Prune Stale Folder Settings",
+                None,
+                Message::PruneStaleFolderPrefs,
+            ));
+            let x = (app.window_size.width - 240.0 - 12.0).max(12.0);
+            (240.0, x, 118.0)
         }
         ActiveDropdown::MainMenu => {
             list = list.push(section_heading("VIEW OPTIONS"));
@@ -912,6 +955,11 @@ pub fn view_dropdown_overlay<'a>(
                 "Open in Terminal",
                 Some("F4"),
                 Message::OpenTerminal,
+            ));
+            list = list.push(menu_item(
+                "Open in Admin Terminal",
+                None,
+                Message::OpenAdminTerminal,
             ));
             list = list.push(menu_item(
                 "Disk Usage Analyzer...",
@@ -1287,6 +1335,366 @@ fn view_open_with_modal<'a>(
     .spacing(10);
 
     let scrim = container(modal_card(content.into(), 520.0))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
+            ..Default::default()
+        });
+
+    opaque(mouse_area(scrim).on_press(Message::DismissModal))
+}
+
+fn view_compress_modal(state: &CompressModalState) -> Element<'_, Message> {
+    let formats = [
+        ArchiveFormat::Zip,
+        ArchiveFormat::TarGz,
+        ArchiveFormat::TarZst,
+        ArchiveFormat::SevenZ,
+    ];
+    let mut fmt_row = row![text("Format:").size(12).width(Length::Fixed(110.0))]
+        .spacing(6)
+        .align_y(Alignment::Center);
+    for fmt in formats {
+        let active = state.format == fmt;
+        fmt_row = fmt_row.push(
+            button(text(fmt.label()).size(12))
+                .padding([5, 10])
+                .style(move |t, s| ui_theme::seg_btn(t, s, active))
+                .on_press(Message::CompressFormat(fmt)),
+        );
+    }
+
+    let mut form = column![
+        text(format!("Compress {} item(s)", state.sources.len())).size(16),
+        rule::horizontal(1).style(ui_theme::hairline_rule),
+        row![
+            text("Archive Name:").size(12).width(Length::Fixed(110.0)),
+            text_input("archive", &state.filename)
+                .id(Id::new(MODAL_INPUT_ID))
+                .on_input(|v| Message::CompressField("name", v))
+                .on_submit(Message::CompressSubmit)
+                .style(ui_theme::pill_input)
+                .padding([6, 10])
+                .size(12.5)
+                .width(Length::Fill),
+            text(state.format.label())
+                .size(12)
+                .style(|t: &Theme| text::Style {
+                    color: Some(UiPalette::from_theme(t).text_muted),
+                }),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        fmt_row,
+    ]
+    .spacing(10);
+
+    if state.format.supports_password() {
+        form = form
+            .push(
+                row![
+                    text("Password:").size(12).width(Length::Fixed(110.0)),
+                    text_input("Optional password...", &state.password)
+                        .secure(true)
+                        .on_input(|v| Message::CompressField("password", v))
+                        .on_submit(Message::CompressSubmit)
+                        .style(ui_theme::pill_input)
+                        .padding([6, 10])
+                        .size(12.5)
+                        .width(Length::Fill),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .push(
+                row![
+                    text("Confirm:").size(12).width(Length::Fixed(110.0)),
+                    text_input("Re-enter password...", &state.confirm_password)
+                        .secure(true)
+                        .on_input(|v| Message::CompressField("confirm", v))
+                        .on_submit(Message::CompressSubmit)
+                        .style(ui_theme::pill_input)
+                        .padding([6, 10])
+                        .size(12.5)
+                        .width(Length::Fill),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+    } else {
+        form = form.push(
+            text("Password encryption is available for .zip and .7z formats.")
+                .size(11.5)
+                .style(|t: &Theme| text::Style {
+                    color: Some(UiPalette::from_theme(t).text_muted),
+                }),
+        );
+    }
+
+    if let Some(err) = &state.error {
+        form = form.push(text(err).size(12).style(|t: &Theme| text::Style {
+            color: Some(UiPalette::from_theme(t).danger),
+        }));
+    }
+
+    form = form.push(
+        row![
+            space::horizontal(),
+            button(text("Cancel").size(12.5))
+                .padding([6, 14])
+                .style(ui_theme::secondary_cta_btn)
+                .on_press(Message::DismissModal),
+            button(text("Create Archive").size(12.5))
+                .padding([6, 16])
+                .style(ui_theme::primary_cta_btn)
+                .on_press(Message::CompressSubmit),
+        ]
+        .spacing(8),
+    );
+
+    let scrim = container(modal_card(form.into(), 500.0))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
+            ..Default::default()
+        });
+
+    opaque(mouse_area(scrim).on_press(Message::DismissModal))
+}
+
+fn view_extract_to_modal(state: &ExtractToModalState) -> Element<'_, Message> {
+    let name = state
+        .archive
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| state.archive.display().to_string());
+
+    let mut form = column![
+        text(format!("Extract '{name}' To...")).size(16),
+        rule::horizontal(1).style(ui_theme::hairline_rule),
+        row![
+            text("Destination:").size(12).width(Length::Fixed(100.0)),
+            text_input("/path/to/destination", &state.dest_dir)
+                .id(Id::new(MODAL_INPUT_ID))
+                .on_input(|v| Message::ExtractToField("dest", v))
+                .on_submit(Message::ExtractToSubmit)
+                .style(ui_theme::pill_input)
+                .padding([6, 10])
+                .size(12.5)
+                .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        row![
+            text("Password:").size(12).width(Length::Fixed(100.0)),
+            text_input("Optional (if encrypted)...", &state.password)
+                .secure(true)
+                .on_input(|v| Message::ExtractToField("password", v))
+                .on_submit(Message::ExtractToSubmit)
+                .style(ui_theme::pill_input)
+                .padding([6, 10])
+                .size(12.5)
+                .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(10);
+
+    if let Some(err) = &state.error {
+        form = form.push(text(err).size(12).style(|t: &Theme| text::Style {
+            color: Some(UiPalette::from_theme(t).danger),
+        }));
+    }
+
+    form = form.push(
+        row![
+            space::horizontal(),
+            button(text("Cancel").size(12.5))
+                .padding([6, 14])
+                .style(ui_theme::secondary_cta_btn)
+                .on_press(Message::DismissModal),
+            button(text("Extract").size(12.5))
+                .padding([6, 16])
+                .style(ui_theme::primary_cta_btn)
+                .on_press(Message::ExtractToSubmit),
+        ]
+        .spacing(8),
+    );
+
+    let scrim = container(modal_card(form.into(), 500.0))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
+            ..Default::default()
+        });
+
+    opaque(mouse_area(scrim).on_press(Message::DismissModal))
+}
+
+fn view_archive_password_modal(state: &ArchivePasswordModalState) -> Element<'_, Message> {
+    let name = state
+        .archive
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| state.archive.display().to_string());
+
+    let mut form = column![
+        text("Password Required").size(16),
+        rule::horizontal(1).style(ui_theme::hairline_rule),
+        text(format!("Enter password to extract '{name}':"))
+            .size(12.5)
+            .style(|t: &Theme| text::Style {
+                color: Some(UiPalette::from_theme(t).text_secondary),
+            }),
+        text_input("Archive password...", &state.password)
+            .id(Id::new(MODAL_INPUT_ID))
+            .secure(true)
+            .on_input(Message::ArchivePasswordChanged)
+            .on_submit(Message::ArchivePasswordSubmit)
+            .style(ui_theme::pill_input)
+            .padding([8, 12])
+            .size(13),
+    ]
+    .spacing(10);
+
+    if let Some(err) = &state.error {
+        form = form.push(text(err).size(12).style(|t: &Theme| text::Style {
+            color: Some(UiPalette::from_theme(t).danger),
+        }));
+    }
+
+    form = form.push(
+        row![
+            space::horizontal(),
+            button(text("Cancel").size(12.5))
+                .padding([6, 14])
+                .style(ui_theme::secondary_cta_btn)
+                .on_press(Message::DismissModal),
+            button(text("Unlock & Extract").size(12.5))
+                .padding([6, 16])
+                .style(ui_theme::primary_cta_btn)
+                .on_press(Message::ArchivePasswordSubmit),
+        ]
+        .spacing(8),
+    );
+
+    let scrim = container(modal_card(form.into(), 440.0))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
+            ..Default::default()
+        });
+
+    opaque(mouse_area(scrim).on_press(Message::DismissModal))
+}
+
+fn view_create_launcher_modal(state: &CreateLauncherState) -> Element<'_, Message> {
+    let mut form = column![
+        text("Create Desktop Launcher (.desktop)").size(16),
+        rule::horizontal(1).style(ui_theme::hairline_rule),
+        row![
+            text("Name:").size(12).width(Length::Fixed(100.0)),
+            text_input("e.g. My App", &state.name)
+                .id(Id::new(MODAL_INPUT_ID))
+                .on_input(|v| Message::LauncherField("name", v))
+                .on_submit(Message::CreateLauncherSubmit)
+                .style(ui_theme::pill_input)
+                .padding([6, 10])
+                .size(12.5)
+                .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        row![
+            text("Command:").size(12).width(Length::Fixed(100.0)),
+            text_input("e.g. /usr/bin/my-app %U", &state.exec)
+                .on_input(|v| Message::LauncherField("exec", v))
+                .on_submit(Message::CreateLauncherSubmit)
+                .style(ui_theme::pill_input)
+                .padding([6, 10])
+                .size(12.5)
+                .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        row![
+            text("Comment:").size(12).width(Length::Fixed(100.0)),
+            text_input("Optional description...", &state.comment)
+                .on_input(|v| Message::LauncherField("comment", v))
+                .on_submit(Message::CreateLauncherSubmit)
+                .style(ui_theme::pill_input)
+                .padding([6, 10])
+                .size(12.5)
+                .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        row![
+            text("Icon:").size(12).width(Length::Fixed(100.0)),
+            text_input("Theme icon name or image path...", &state.icon)
+                .on_input(|v| Message::LauncherField("icon", v))
+                .on_submit(Message::CreateLauncherSubmit)
+                .style(ui_theme::pill_input)
+                .padding([6, 10])
+                .size(12.5)
+                .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        row![
+            text("Categories:").size(12).width(Length::Fixed(100.0)),
+            text_input("Utility;", &state.categories)
+                .on_input(|v| Message::LauncherField("categories", v))
+                .on_submit(Message::CreateLauncherSubmit)
+                .style(ui_theme::pill_input)
+                .padding([6, 10])
+                .size(12.5)
+                .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        checkbox(state.terminal)
+            .label("Run command in a terminal window")
+            .on_toggle(Message::LauncherTerminalToggled)
+            .size(15),
+    ]
+    .spacing(10);
+
+    if let Some(err) = &state.error {
+        form = form.push(text(err).size(12).style(|t: &Theme| text::Style {
+            color: Some(UiPalette::from_theme(t).danger),
+        }));
+    }
+
+    form = form.push(
+        row![
+            space::horizontal(),
+            button(text("Cancel").size(12.5))
+                .padding([6, 14])
+                .style(ui_theme::secondary_cta_btn)
+                .on_press(Message::DismissModal),
+            button(text("Create Launcher").size(12.5))
+                .padding([6, 16])
+                .style(ui_theme::primary_cta_btn)
+                .on_press(Message::CreateLauncherSubmit),
+        ]
+        .spacing(8),
+    );
+
+    let scrim = container(modal_card(form.into(), 500.0))
         .width(Length::Fill)
         .height(Length::Fill)
         .center_x(Length::Fill)

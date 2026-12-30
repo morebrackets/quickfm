@@ -11,6 +11,9 @@ pub use duplicates::{
     DuplicateGroup, KeepStrategy, find_duplicates, find_duplicates_sync,
     select_duplicates_to_remove,
 };
-pub use find::{SearchHit, SearchQuery, search_files, search_files_sync};
+pub use find::{
+    FileTypeCategory, SearchHit, SearchQuery, SearchStreamEvent, search_files, search_files_sync,
+    spawn_search_stream,
+};
 pub use frecency::{FrecencyEntry, FrecencyIndex};
 pub use fuzzy::{filter_entries, fuzzy_rank_indices, fuzzy_score_str};

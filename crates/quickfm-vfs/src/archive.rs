@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {
@@ -17,6 +17,7 @@ pub enum ArchiveFormat {
     Tar,
     TarGz,
     TarZst,
+    SevenZ,
 }
 
 impl ArchiveFormat {
@@ -32,6 +33,8 @@ impl ArchiveFormat {
             Some(Self::TarZst)
         } else if lower.ends_with(".tar") {
             Some(Self::Tar)
+        } else if lower.ends_with(".7z") {
+            Some(Self::SevenZ)
         } else {
             None
         }
@@ -43,12 +46,56 @@ impl ArchiveFormat {
             Self::Tar => "tar",
             Self::TarGz => "tar.gz",
             Self::TarZst => "tar.zst",
+            Self::SevenZ => "7z",
         }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Zip => ".zip",
+            Self::Tar => ".tar",
+            Self::TarGz => ".tar.gz",
+            Self::TarZst => ".tar.zst",
+            Self::SevenZ => ".7z",
+        }
+    }
+
+    pub fn supports_password(self) -> bool {
+        matches!(self, Self::Zip | Self::SevenZ)
+    }
+
+    pub fn is_browsable(self) -> bool {
+        !matches!(self, Self::SevenZ)
     }
 }
 
 pub fn is_browsable_archive(path: &Path) -> bool {
-    ArchiveFormat::from_path(path).is_some()
+    ArchiveFormat::from_path(path).is_some_and(ArchiveFormat::is_browsable)
+}
+
+/// Returns `true` for archives QuickFM can extract natively or via external `7z`/`unrar`/`tar`.
+pub fn is_extractable_archive(path: &Path) -> bool {
+    let Some(lower) = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+    else {
+        return false;
+    };
+    [
+        ".zip", ".tar", ".tar.gz", ".tgz", ".tar.zst", ".tzst", ".tar.xz", ".txz", ".tar.bz2",
+        ".tbz2", ".7z", ".rar",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
+/// Detects whether an archive tool or library error indicates a missing or wrong password.
+pub fn is_password_error_msg(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("password")
+        || lower.contains("encrypted")
+        || lower.contains("passphrase")
+        || lower.contains("decrypt")
 }
 
 #[derive(Default)]
@@ -166,6 +213,9 @@ fn collect_raw_items(archive: &Path) -> Result<Vec<RawArchiveItem>, VfsError> {
             let dec = zstd::stream::read::Decoder::new(File::open(archive)?)?;
             collect_tar_items(tar::Archive::new(dec))
         }
+        ArchiveFormat::SevenZ => Err(VfsError::Unsupported(
+            "7z archives cannot be browsed inline; extract to inspect".into(),
+        )),
     }
 }
 
@@ -329,6 +379,9 @@ fn read_archive_entry_bytes(archive: &Path, inner: &Path) -> Result<Vec<u8>, Vfs
             let dec = zstd::stream::read::Decoder::new(File::open(archive)?)?;
             read_tar_entry_bytes(tar::Archive::new(dec), &target)
         }
+        ArchiveFormat::SevenZ => Err(VfsError::Unsupported(
+            "7z archives cannot be streamed inline; extract first".into(),
+        )),
     }
 }
 
@@ -356,19 +409,46 @@ fn read_tar_entry_bytes<R: Read>(
 }
 
 /// Extracts `.zip`, `.tar`, `.tar.gz`, `.tar.zst` natively (with zip-slip protection),
-/// and falls back to external `7z` / `unrar` for `.7z` / `.rar`.
+/// and falls back to external `7z` / `unrar` / `tar` for `.7z` / `.rar` / `.tar.xz` / `.tar.bz2`.
 pub async fn extract_archive(archive: PathBuf, dest_dir: PathBuf) -> Result<usize, VfsError> {
-    tokio::task::spawn_blocking(move || extract_archive_sync(&archive, &dest_dir))
-        .await
-        .map_err(|e| VfsError::Archive(e.to_string()))?
+    extract_archive_with_password(archive, dest_dir, None).await
+}
+
+/// Extracts an archive with an optional password (used for encrypted `.zip`, `.7z`, `.rar`).
+/// Returns `VfsError::PasswordRequired` when an encrypted archive lacks or rejects a password.
+pub async fn extract_archive_with_password(
+    archive: PathBuf,
+    dest_dir: PathBuf,
+    password: Option<String>,
+) -> Result<usize, VfsError> {
+    tokio::task::spawn_blocking(move || {
+        extract_archive_with_password_sync(&archive, &dest_dir, password.as_deref())
+    })
+    .await
+    .map_err(|e| VfsError::Archive(e.to_string()))?
 }
 
 pub fn extract_archive_sync(archive: &Path, dest_dir: &Path) -> Result<usize, VfsError> {
+    extract_archive_with_password_sync(archive, dest_dir, None)
+}
+
+pub fn extract_archive_with_password_sync(
+    archive: &Path,
+    dest_dir: &Path,
+    password: Option<&str>,
+) -> Result<usize, VfsError> {
     std::fs::create_dir_all(dest_dir)?;
+    let pw = password.filter(|s| !s.is_empty());
 
     if let Some(format) = ArchiveFormat::from_path(archive) {
         return match format {
-            ArchiveFormat::Zip => extract_zip_safe(archive, dest_dir),
+            ArchiveFormat::Zip => {
+                if let Some(pass) = pw {
+                    extract_encrypted_zip_external(archive, dest_dir, pass)
+                } else {
+                    extract_zip_safe(archive, dest_dir)
+                }
+            }
             ArchiveFormat::Tar => {
                 extract_tar_safe(tar::Archive::new(File::open(archive)?), dest_dir)
             }
@@ -380,39 +460,41 @@ pub fn extract_archive_sync(archive: &Path, dest_dir: &Path) -> Result<usize, Vf
                 let dec = zstd::stream::read::Decoder::new(File::open(archive)?)?;
                 extract_tar_safe(tar::Archive::new(dec), dest_dir)
             }
+            ArchiveFormat::SevenZ => extract_with_7z(archive, dest_dir, pw),
         };
     }
 
-    // External fallback for 7z / RAR
     let lower = archive
         .file_name()
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    if lower.ends_with(".7z") {
-        let status = Command::new("7z")
-            .arg("x")
-            .arg(archive)
-            .arg(format!("-o{}", dest_dir.display()))
-            .arg("-y")
-            .status()
-            .map_err(|e| VfsError::Archive(format!("7z tool not found: {e}")))?;
-        return if status.success() {
-            Ok(1)
-        } else {
-            Err(VfsError::Archive("7z extraction failed".into()))
-        };
-    }
+
     if lower.ends_with(".rar") {
-        let status = Command::new("unrar")
-            .args(["x", "-o+"])
+        return extract_rar_external(archive, dest_dir, pw);
+    }
+
+    if lower.ends_with(".tar.xz")
+        || lower.ends_with(".txz")
+        || lower.ends_with(".tar.bz2")
+        || lower.ends_with(".tbz2")
+    {
+        let output = Command::new("tar")
+            .arg("-xf")
             .arg(archive)
+            .arg("-C")
             .arg(dest_dir)
-            .status()
-            .map_err(|e| VfsError::Archive(format!("unrar tool not found: {e}")))?;
-        return if status.success() {
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| VfsError::Archive(format!("tar tool not found: {e}")))?;
+        return if output.status.success() {
             Ok(1)
         } else {
-            Err(VfsError::Archive("unrar extraction failed".into()))
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            Err(VfsError::Archive(if err.is_empty() {
+                "tar extraction failed".into()
+            } else {
+                err
+            }))
         };
     }
 
@@ -422,15 +504,180 @@ pub fn extract_archive_sync(archive: &Path, dest_dir: &Path) -> Result<usize, Vf
     )))
 }
 
+fn extract_with_7z(
+    archive: &Path,
+    dest_dir: &Path,
+    password: Option<&str>,
+) -> Result<usize, VfsError> {
+    let mut cmd = Command::new("7z");
+    cmd.arg("x").arg("-y").arg("-bd");
+    match password {
+        Some(pw) => {
+            cmd.arg(format!("-p{pw}"));
+        }
+        None => {
+            // Empty `-p` prevents 7z from blocking on an interactive TTY password prompt.
+            cmd.arg("-p");
+        }
+    }
+    cmd.arg(format!("-o{}", dest_dir.display()))
+        .arg("--")
+        .arg(archive)
+        .stdin(Stdio::null());
+
+    let output = cmd
+        .output()
+        .map_err(|e| VfsError::Archive(format!("7z tool not found (install p7zip/7zip): {e}")))?;
+    if output.status.success() {
+        return Ok(1);
+    }
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if is_password_error_msg(&combined) {
+        return Err(VfsError::PasswordRequired(if password.is_some() {
+            "Incorrect archive password".into()
+        } else {
+            "This archive is password-protected".into()
+        }));
+    }
+    let snippet = combined
+        .lines()
+        .rfind(|l| !l.trim().is_empty())
+        .unwrap_or("7z extraction failed")
+        .trim()
+        .to_string();
+    Err(VfsError::Archive(snippet))
+}
+
+fn extract_encrypted_zip_external(
+    archive: &Path,
+    dest_dir: &Path,
+    password: &str,
+) -> Result<usize, VfsError> {
+    // Prefer 7z because it handles both AES-256 and legacy ZipCrypto reliably.
+    if let Ok(res) = try_7z_if_installed(archive, dest_dir, Some(password)) {
+        return res;
+    }
+    let output = Command::new("unzip")
+        .args(["-o", "-P", password])
+        .arg(archive)
+        .arg("-d")
+        .arg(dest_dir)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| {
+            VfsError::Archive(format!(
+                "Install '7z' (7zip/p7zip) or 'unzip' to extract password-protected ZIPs: {e}"
+            ))
+        })?;
+    if output.status.success() {
+        return Ok(1);
+    }
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if is_password_error_msg(&combined) {
+        return Err(VfsError::PasswordRequired(
+            "Incorrect archive password".into(),
+        ));
+    }
+    Err(VfsError::Archive("unzip extraction failed".into()))
+}
+
+fn try_7z_if_installed(
+    archive: &Path,
+    dest_dir: &Path,
+    password: Option<&str>,
+) -> Result<Result<usize, VfsError>, ()> {
+    let probe = Command::new("7z")
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if probe.is_ok() {
+        Ok(extract_with_7z(archive, dest_dir, password))
+    } else {
+        Err(())
+    }
+}
+
+fn extract_rar_external(
+    archive: &Path,
+    dest_dir: &Path,
+    password: Option<&str>,
+) -> Result<usize, VfsError> {
+    let mut cmd = Command::new("unrar");
+    cmd.args(["x", "-o+", "-y"]);
+    match password {
+        Some(pw) => {
+            cmd.arg(format!("-p{pw}"));
+        }
+        None => {
+            // `-p-` disables interactive prompts so encrypted RARs fail cleanly.
+            cmd.arg("-p-");
+        }
+    }
+    cmd.arg(archive).arg(dest_dir).stdin(Stdio::null());
+
+    match cmd.output() {
+        Ok(output) => {
+            if output.status.success() {
+                return Ok(1);
+            }
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if is_password_error_msg(&combined) {
+                return Err(VfsError::PasswordRequired(if password.is_some() {
+                    "Incorrect archive password".into()
+                } else {
+                    "This RAR archive is password-protected".into()
+                }));
+            }
+            Err(VfsError::Archive("unrar extraction failed".into()))
+        }
+        Err(_) => {
+            if let Ok(res) = try_7z_if_installed(archive, dest_dir, password) {
+                return res;
+            }
+            Err(VfsError::Archive(
+                "Install 'unrar' or '7z' to extract .rar archives".into(),
+            ))
+        }
+    }
+}
+
 fn extract_zip_safe(archive: &Path, dest_dir: &Path) -> Result<usize, VfsError> {
     let mut zip =
         zip::ZipArchive::new(File::open(archive)?).map_err(|e| VfsError::Archive(e.to_string()))?;
     let mut count = 0usize;
 
     for i in 0..zip.len() {
-        let mut entry = zip
-            .by_index(i)
-            .map_err(|e| VfsError::Archive(e.to_string()))?;
+        let mut entry = match zip.by_index(i) {
+            Ok(e) => e,
+            Err(e) => {
+                let msg = e.to_string();
+                if is_password_error_msg(&msg) {
+                    return Err(VfsError::PasswordRequired(
+                        "This ZIP archive is password-protected".into(),
+                    ));
+                }
+                return Err(VfsError::Archive(msg));
+            }
+        };
+        if entry.encrypted() {
+            return Err(VfsError::PasswordRequired(
+                "This ZIP archive is password-protected".into(),
+            ));
+        }
         let raw_name = entry
             .name()
             .map(|c| c.into_owned())
@@ -484,14 +731,25 @@ fn extract_tar_safe<R: Read>(mut tar: tar::Archive<R>, dest_dir: &Path) -> Resul
     Ok(count)
 }
 
-/// Compresses `sources` into a `.zip`, `.tar`, `.tar.gz`, or `.tar.zst` archive natively.
+/// Compresses `sources` into a `.zip`, `.tar`, `.tar.gz`, `.tar.zst`, or `.7z` archive.
 pub async fn compress_paths(
     sources: Vec<PathBuf>,
     output: PathBuf,
     format: ArchiveFormat,
 ) -> Result<PathBuf, VfsError> {
+    compress_paths_with_password(sources, output, format, None).await
+}
+
+/// Compresses `sources` with an optional password (supported for `.zip` and `.7z`).
+pub async fn compress_paths_with_password(
+    sources: Vec<PathBuf>,
+    output: PathBuf,
+    format: ArchiveFormat,
+    password: Option<String>,
+) -> Result<PathBuf, VfsError> {
     tokio::task::spawn_blocking(move || {
-        compress_paths_sync(&sources, &output, format).map(|()| output)
+        compress_paths_with_password_sync(&sources, &output, format, password.as_deref())
+            .map(|()| output)
     })
     .await
     .map_err(|e| VfsError::Archive(e.to_string()))?
@@ -502,6 +760,31 @@ pub fn compress_paths_sync(
     output: &Path,
     format: ArchiveFormat,
 ) -> Result<(), VfsError> {
+    compress_paths_with_password_sync(sources, output, format, None)
+}
+
+pub fn compress_paths_with_password_sync(
+    sources: &[PathBuf],
+    output: &Path,
+    format: ArchiveFormat,
+    password: Option<&str>,
+) -> Result<(), VfsError> {
+    let pw = password.filter(|s| !s.is_empty());
+    if pw.is_some() && !format.supports_password() {
+        return Err(VfsError::Archive(format!(
+            "Password encryption is only supported for .zip and .7z (not {})",
+            format.label()
+        )));
+    }
+
+    if let Some(pass) = pw {
+        return match format {
+            ArchiveFormat::Zip => compress_encrypted_zip_external(sources, output, pass),
+            ArchiveFormat::SevenZ => compress_with_7z(sources, output, Some(pass)),
+            _ => unreachable!(),
+        };
+    }
+
     match format {
         ArchiveFormat::Zip => {
             let file = File::create(output)?;
@@ -542,6 +825,99 @@ pub fn compress_paths_sync(
             enc.finish()?;
             Ok(())
         }
+        ArchiveFormat::SevenZ => compress_with_7z(sources, output, None),
+    }
+}
+
+fn common_parent_and_rel_args(sources: &[PathBuf]) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let first_parent = sources
+        .first()
+        .and_then(|p| p.parent())
+        .map(Path::to_path_buf);
+    if let Some(ref parent) = first_parent
+        && sources.iter().all(|s| s.parent() == Some(parent.as_path()))
+    {
+        let rels: Vec<PathBuf> = sources
+            .iter()
+            .filter_map(|s| s.file_name().map(PathBuf::from))
+            .collect();
+        if rels.len() == sources.len() {
+            return (Some(parent.clone()), rels);
+        }
+    }
+    (None, sources.to_vec())
+}
+
+fn compress_with_7z(
+    sources: &[PathBuf],
+    output: &Path,
+    password: Option<&str>,
+) -> Result<(), VfsError> {
+    let (cwd, items) = common_parent_and_rel_args(sources);
+    let mut cmd = Command::new("7z");
+    cmd.args(["a", "-t7z", "-y", "-bd"]);
+    if let Some(pw) = password {
+        cmd.arg("-mhe=on").arg(format!("-p{pw}"));
+    }
+    cmd.arg("--").arg(output).args(&items).stdin(Stdio::null());
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| VfsError::Archive(format!("7z tool not found (install p7zip/7zip): {e}")))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(VfsError::Archive("7z compression failed".into()))
+    }
+}
+
+fn compress_encrypted_zip_external(
+    sources: &[PathBuf],
+    output: &Path,
+    password: &str,
+) -> Result<(), VfsError> {
+    let (cwd, items) = common_parent_and_rel_args(sources);
+
+    // Prefer 7z (AES-256 encryption) when available, otherwise fall back to `zip -r -P`.
+    let mut cmd7z = Command::new("7z");
+    cmd7z
+        .args(["a", "-tzip", "-mem=AES256", "-y", "-bd"])
+        .arg(format!("-p{password}"))
+        .arg("--")
+        .arg(output)
+        .args(&items)
+        .stdin(Stdio::null());
+    if let Some(ref dir) = cwd {
+        cmd7z.current_dir(dir);
+    }
+    if let Ok(out) = cmd7z.output() {
+        return if out.status.success() {
+            Ok(())
+        } else {
+            Err(VfsError::Archive("7z encrypted ZIP creation failed".into()))
+        };
+    }
+
+    let mut cmd_zip = Command::new("zip");
+    cmd_zip
+        .args(["-r", "-q", "-P", password])
+        .arg(output)
+        .args(&items)
+        .stdin(Stdio::null());
+    if let Some(dir) = cwd {
+        cmd_zip.current_dir(dir);
+    }
+    let out = cmd_zip.output().map_err(|e| {
+        VfsError::Archive(format!(
+            "Install '7z' or 'zip' to create password-protected ZIP archives: {e}"
+        ))
+    })?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(VfsError::Archive("zip encryption failed".into()))
     }
 }
 
@@ -710,5 +1086,38 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_extractable_browsable_and_password_errors() {
+        assert!(is_browsable_archive(Path::new("/tmp/a.zip")));
+        assert!(is_browsable_archive(Path::new("/tmp/a.tar.zst")));
+        assert!(!is_browsable_archive(Path::new("/tmp/a.7z")));
+        assert!(!is_browsable_archive(Path::new("/tmp/a.rar")));
+
+        assert!(is_extractable_archive(Path::new("/tmp/a.7z")));
+        assert!(is_extractable_archive(Path::new("/tmp/a.rar")));
+        assert!(is_extractable_archive(Path::new("/tmp/a.tar.xz")));
+        assert!(is_extractable_archive(Path::new("/tmp/a.txz")));
+        assert!(!is_extractable_archive(Path::new("/tmp/readme.txt")));
+
+        assert!(is_password_error_msg(
+            "Wrong password? Cannot open encrypted file"
+        ));
+        assert!(is_password_error_msg("Password required to decrypt file"));
+        assert!(!is_password_error_msg("No space left on device"));
+
+        assert!(ArchiveFormat::Zip.supports_password());
+        assert!(ArchiveFormat::SevenZ.supports_password());
+        assert!(!ArchiveFormat::TarGz.supports_password());
+
+        let err = compress_paths_with_password_sync(
+            &[],
+            Path::new("/tmp/out.tar.gz"),
+            ArchiveFormat::TarGz,
+            Some("secret"),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("only supported for .zip and .7z"));
     }
 }

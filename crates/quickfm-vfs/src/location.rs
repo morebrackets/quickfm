@@ -58,7 +58,7 @@ impl Location {
             };
         }
 
-        for scheme in ["sftp", "smb", "dav", "davs", "mtp"] {
+        for scheme in ["sftp", "smb", "dav", "davs", "mtp", "admin"] {
             let prefix = format!("{scheme}://");
             if let Some(rest) = trimmed.strip_prefix(&prefix) {
                 let (authority, path) = match rest.find('/') {
@@ -250,5 +250,17 @@ mod tests {
             sftp.parent().unwrap().to_uri(),
             "sftp://alice@example.com:2222/var"
         );
+
+        let admin = Location::parse("admin:///etc/systemd");
+        assert_eq!(
+            admin,
+            Location::Remote {
+                scheme: "admin".into(),
+                authority: String::new(),
+                path: "/etc/systemd".into(),
+            }
+        );
+        assert_eq!(admin.to_uri(), "admin:///etc/systemd");
+        assert_eq!(admin.parent().unwrap().to_uri(), "admin:///etc");
     }
 }

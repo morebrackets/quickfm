@@ -35,6 +35,8 @@ pub enum VfsError {
     Io(#[from] std::io::Error),
     #[error("Archive error: {0}")]
     Archive(String),
+    #[error("Archive password required: {0}")]
+    PasswordRequired(String),
     #[error("Trash error: {0}")]
     Trash(String),
     #[error("Remote error: {0}")]

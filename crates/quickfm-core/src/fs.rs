@@ -330,6 +330,134 @@ fn process_linux_credentials() -> Option<&'static (u32, Vec<u32>)> {
         .as_ref()
 }
 
+/// Returns `true` when the current process is running with effective UID 0 (root).
+/// Cached after the first check on Linux via `OnceLock`.
+pub fn is_running_as_root() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        process_linux_credentials().is_some_and(|(euid, _)| *euid == 0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::env::var("EUID").ok().as_deref() == Some("0")
+    }
+}
+
+fn sanitize_desktop_value(raw: &str) -> String {
+    raw.chars()
+        .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Formats a Freedesktop `.desktop` application launcher file.
+pub fn format_desktop_launcher(
+    name: &str,
+    exec: &str,
+    comment: &str,
+    icon: &str,
+    categories: &str,
+    terminal: bool,
+) -> String {
+    let clean_name = sanitize_desktop_value(name);
+    let clean_exec = sanitize_desktop_value(exec);
+    let clean_comment = sanitize_desktop_value(comment);
+    let clean_icon = sanitize_desktop_value(icon);
+    let clean_cats = sanitize_desktop_value(categories);
+
+    let mut out = String::from("[Desktop Entry]\nType=Application\nVersion=1.0\n");
+    out.push_str(&format!("Name={clean_name}\n"));
+    out.push_str(&format!("Exec={clean_exec}\n"));
+    if !clean_comment.is_empty() {
+        out.push_str(&format!("Comment={clean_comment}\n"));
+    }
+    if !clean_icon.is_empty() {
+        out.push_str(&format!("Icon={clean_icon}\n"));
+    }
+    if !clean_cats.is_empty() {
+        let with_semi = if clean_cats.ends_with(';') {
+            clean_cats
+        } else {
+            format!("{clean_cats};")
+        };
+        out.push_str(&format!("Categories={with_semi}\n"));
+    }
+    out.push_str(&format!(
+        "Terminal={}\n",
+        if terminal { "true" } else { "false" }
+    ));
+    out
+}
+
+/// Creates an executable `.desktop` launcher file inside `dir`.
+#[allow(clippy::too_many_arguments)]
+pub fn create_desktop_launcher(
+    dir: &Path,
+    name: &str,
+    exec: &str,
+    comment: &str,
+    icon: &str,
+    categories: &str,
+    terminal: bool,
+) -> Result<PathBuf, CoreError> {
+    let clean_name = sanitize_desktop_value(name);
+    let clean_exec = sanitize_desktop_value(exec);
+    if clean_name.is_empty() {
+        return Err(CoreError::InvalidName(
+            "Launcher name cannot be empty".into(),
+        ));
+    }
+    if clean_exec.is_empty() {
+        return Err(CoreError::InvalidName(
+            "Command (Exec) cannot be empty".into(),
+        ));
+    }
+
+    let safe_stem: String = clean_name
+        .chars()
+        .map(|c| {
+            if c == '/' || c == '\\' || c == '\0' {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let filename = if safe_stem.to_ascii_lowercase().ends_with(".desktop") {
+        safe_stem
+    } else {
+        format!("{safe_stem}.desktop")
+    };
+    validate_entry_name(&filename)?;
+
+    let target = dir.join(&filename);
+    if target.exists() {
+        return Err(CoreError::AlreadyExists(target));
+    }
+
+    let body = format_desktop_launcher(
+        &clean_name,
+        &clean_exec,
+        comment,
+        icon,
+        categories,
+        terminal,
+    );
+    std::fs::write(&target, body).map_err(|source| CoreError::Io {
+        path: target.clone(),
+        source,
+    })?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+    }
+
+    Ok(target)
+}
+
 pub fn create_directory(parent: &Path, name: &str) -> Result<PathBuf, CoreError> {
     validate_entry_name(name)?;
     let target = parent.join(name);
@@ -743,5 +871,45 @@ mod tests {
             classify_unix_access(0o000, 1000, 1000, true, 0, &[0]),
             AccessLevel::Full
         );
+    }
+
+    #[test]
+    fn creates_executable_desktop_launcher() {
+        let root = make_temp_dir("launcher");
+        let path = create_desktop_launcher(
+            &root,
+            "My Tool\nInjected",
+            "/usr/bin/env bash",
+            "Quick helper",
+            "utilities-terminal",
+            "Utility",
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some("My ToolInjected.desktop")
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[Desktop Entry]\nType=Application\n"));
+        assert!(text.contains("Name=My ToolInjected\n"));
+        assert!(text.contains("Exec=/usr/bin/env bash\n"));
+        assert!(text.contains("Categories=Utility;\n"));
+        assert!(text.contains("Terminal=true\n"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+
+        // Duplicate creation fails cleanly
+        assert!(
+            create_desktop_launcher(&root, "My ToolInjected", "true", "", "", "", false).is_err()
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

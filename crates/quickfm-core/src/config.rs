@@ -191,6 +191,16 @@ pub struct FolderPreferencesStore {
     pub folders: HashMap<String, FolderPreference>,
 }
 
+impl FolderPreferencesStore {
+    /// Removes saved per-folder overrides for paths that no longer exist on disk.
+    /// Returns the number of pruned entries.
+    pub fn prune_missing(&mut self) -> usize {
+        let before = self.folders.len();
+        self.folders.retain(|path, _| Path::new(path).exists());
+        before.saturating_sub(self.folders.len())
+    }
+}
+
 /// Saved tab & pane layout for session restore and named workspaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabSession {
@@ -442,6 +452,98 @@ pub fn open_terminal_in(dir: &Path, override_cmd: Option<&str>) -> Result<String
     Ok(program.to_string())
 }
 
+/// Opens a detached external terminal rooted at `dir` running an elevated root shell via
+/// `pkexec` (preferred) or `sudo`. Safe on Wayland since no root GUI window is spawned.
+pub fn open_admin_terminal_in(dir: &Path, override_cmd: Option<&str>) -> Result<String, CoreError> {
+    let cmd_str = detect_terminal(override_cmd).ok_or_else(|| {
+        CoreError::Terminal("No supported terminal emulator found in PATH".into())
+    })?;
+
+    let parts: Vec<&str> = cmd_str.split_whitespace().collect();
+    let Some((&program, extra_args)) = parts.split_first() else {
+        return Err(CoreError::Terminal("Empty terminal command".into()));
+    };
+
+    let (elevator, mut elev_args): (&str, Vec<String>) = if binary_in_path("pkexec") {
+        let term_env = format!(
+            "TERM={}",
+            std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string())
+        );
+        (
+            "pkexec",
+            vec![
+                "env".into(),
+                term_env,
+                "sh".into(),
+                "-c".into(),
+                "cd \"$1\" && exec \"${SHELL:-/bin/sh}\" -l".into(),
+                "_".into(),
+                dir.to_string_lossy().into_owned(),
+            ],
+        )
+    } else if binary_in_path("sudo") {
+        (
+            "sudo",
+            vec![
+                "-E".into(),
+                "sh".into(),
+                "-c".into(),
+                "cd \"$1\" && exec \"${SHELL:-/bin/sh}\" -l".into(),
+                "_".into(),
+                dir.to_string_lossy().into_owned(),
+            ],
+        )
+    } else {
+        return Err(CoreError::Terminal(
+            "Neither 'pkexec' nor 'sudo' found in PATH".into(),
+        ));
+    };
+
+    let mut command = Command::new(program);
+    command.args(extra_args);
+
+    let base_name = Path::new(program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(program);
+
+    match base_name {
+        "wezterm" => {
+            if extra_args.is_empty() {
+                command.args(["start", "--cwd"]).arg(dir).arg("--");
+            } else {
+                command.arg("--");
+            }
+        }
+        "gnome-terminal" => {
+            command.arg("--working-directory").arg(dir).arg("--");
+        }
+        "konsole" => {
+            command.arg("--workdir").arg(dir).arg("-e");
+        }
+        "xfce4-terminal" => {
+            command.arg("--working-directory").arg(dir).arg("-x");
+        }
+        "kitty" | "foot" => {}
+        _ => {
+            command.arg("-e");
+        }
+    }
+
+    command.arg(elevator);
+    command.args(elev_args.drain(..));
+
+    command
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| CoreError::Terminal(format!("Failed to launch '{program}': {e}")))?;
+
+    Ok(format!("{program} ({elevator})"))
+}
+
 fn binary_in_path(name: &str) -> bool {
     let Some(path_var) = std::env::var_os("PATH") else {
         return false;
@@ -559,5 +661,31 @@ mod tests {
         assert_eq!(zoom_percent(0), 100);
         assert_eq!(zoom_percent(10), 200);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn folder_prefs_prunes_missing_directories() {
+        let existing = std::env::temp_dir();
+        let mut store = FolderPreferencesStore::default();
+        let pref = FolderPreference {
+            view_mode: ViewMode::Icon,
+            sort_column: SortColumn::Name,
+            sort_order: SortOrder::Ascending,
+            show_hidden: false,
+        };
+        store
+            .folders
+            .insert(existing.to_string_lossy().into_owned(), pref.clone());
+        store
+            .folders
+            .insert("/nonexistent/quickfm/stale/path/12345".to_string(), pref);
+        let removed = store.prune_missing();
+        assert_eq!(removed, 1);
+        assert_eq!(store.folders.len(), 1);
+        assert!(
+            store
+                .folders
+                .contains_key(&existing.to_string_lossy().into_owned())
+        );
     }
 }

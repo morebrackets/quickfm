@@ -9,7 +9,7 @@ use iced::widget::{
 use iced::{Alignment, Background, Border, Color, Element, Font, Length, Shadow, Theme, Vector};
 use quickfm_core::{SidebarMode, ViewMode};
 use quickfm_preview::{PreviewBody, QuickLookPreview};
-use quickfm_search::fuzzy_rank_indices;
+use quickfm_search::{FileTypeCategory, fuzzy_rank_indices};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -30,9 +30,11 @@ pub struct PaletteEntry {
 pub struct FindFilesForm {
     pub name_pattern: String,
     pub content_regex: String,
+    pub file_types: Vec<FileTypeCategory>,
     pub min_size_kb: String,
     pub max_size_kb: String,
     pub modified_days: String,
+    pub global_scope: bool,
     pub respect_gitignore: bool,
     pub include_hidden: bool,
 }
@@ -42,9 +44,11 @@ impl Default for FindFilesForm {
         Self {
             name_pattern: String::new(),
             content_regex: String::new(),
+            file_types: Vec::new(),
             min_size_kb: String::new(),
             max_size_kb: String::new(),
             modified_days: String::new(),
+            global_scope: false,
             respect_gitignore: true,
             include_hidden: false,
         }
@@ -141,6 +145,11 @@ pub fn build_palette_entries(app: &QuickFm, mode: PaletteMode, query: &str) -> V
                     "",
                     Message::OpenCreateFileModal(None),
                 ),
+                cmd(
+                    "File: Create Desktop Launcher (.desktop)...",
+                    "",
+                    Message::OpenCreateLauncherModal,
+                ),
                 cmd("File: Rename Selected", "F2", Message::StartInlineRename),
                 cmd(
                     "File: Bulk Rename Studio...",
@@ -156,6 +165,11 @@ pub fn build_palette_entries(app: &QuickFm, mode: PaletteMode, query: &str) -> V
                     "File: Open Current Folder in Terminal",
                     "F4",
                     Message::OpenTerminal,
+                ),
+                cmd(
+                    "Admin: Open Current Folder in Admin Terminal",
+                    "",
+                    Message::OpenAdminTerminal,
                 ),
                 cmd("Edit: Undo Last Action", "Ctrl+Z", Message::Undo),
                 cmd("Edit: Redo Action", "Ctrl+Shift+Z", Message::Redo),
@@ -220,6 +234,11 @@ pub fn build_palette_entries(app: &QuickFm, mode: PaletteMode, query: &str) -> V
                     Message::OpenConnectServerModal,
                 ),
                 cmd(
+                    "Archive: Compress Selected...",
+                    "",
+                    Message::OpenCompressModal,
+                ),
+                cmd(
                     "Archive: Compress Selected to .zip",
                     "",
                     Message::CompressSelected(quickfm_vfs::ArchiveFormat::Zip),
@@ -228,6 +247,16 @@ pub fn build_palette_entries(app: &QuickFm, mode: PaletteMode, query: &str) -> V
                     "Archive: Compress Selected to .tar.zst",
                     "",
                     Message::CompressSelected(quickfm_vfs::ArchiveFormat::TarZst),
+                ),
+                cmd(
+                    "Folder: Reset View Settings to Global Defaults",
+                    "",
+                    Message::ResetCurrentFolderPref,
+                ),
+                cmd(
+                    "Settings: Prune Stale Per-Folder Settings",
+                    "",
+                    Message::PruneStaleFolderPrefs,
                 ),
                 cmd(
                     "Theme: Sync with Desktop Portal",
@@ -422,10 +451,60 @@ pub fn view_palette_overlay<'a>(
 pub fn view_find_files_modal<'a>(
     form: &'a FindFilesForm,
     root: &std::path::Path,
+    search_history: &'a [String],
 ) -> Element<'a, Message> {
-    let content = column![
-        text(format!("Find Files in {}", root.display())).size(15),
+    let scope_display = if form.global_scope {
+        dirs::home_dir()
+            .unwrap_or_else(|| root.to_path_buf())
+            .display()
+            .to_string()
+    } else {
+        root.display().to_string()
+    };
+
+    let scope_row = row![
+        text("Scope:").size(12).width(Length::Fixed(120.0)),
+        button(text("Current Folder").size(12))
+            .padding([5, 10])
+            .style(if !form.global_scope {
+                button::primary
+            } else {
+                button::secondary
+            })
+            .on_press(Message::FindFormToggle("global", false)),
+        button(text("Global (Home)").size(12))
+            .padding([5, 10])
+            .style(if form.global_scope {
+                button::primary
+            } else {
+                button::secondary
+            })
+            .on_press(Message::FindFormToggle("global", true)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let mut types_row = row![text("File Types:").size(12).width(Length::Fixed(120.0))]
+        .spacing(5)
+        .align_y(Alignment::Center);
+    for &cat in FileTypeCategory::ALL {
+        let active = form.file_types.contains(&cat);
+        types_row = types_row.push(
+            button(text(cat.label()).size(11))
+                .padding([4, 8])
+                .style(if active {
+                    button::primary
+                } else {
+                    button::secondary
+                })
+                .on_press(Message::FindFormToggleType(cat)),
+        );
+    }
+
+    let mut content = column![
+        text(format!("Find Files in {scope_display}")).size(15),
         rule::horizontal(1),
+        scope_row,
         row![
             text("Name / Glob:").size(12).width(Length::Fixed(120.0)),
             text_input("e.g. *.rs or report", &form.name_pattern)
@@ -447,6 +526,7 @@ pub fn view_find_files_modal<'a>(
         ]
         .spacing(8)
         .align_y(Alignment::Center),
+        types_row,
         row![
             text("Min / Max KB:").size(12).width(Length::Fixed(120.0)),
             text_input("Min KB", &form.min_size_kb)
@@ -478,6 +558,31 @@ pub fn view_find_files_modal<'a>(
                 .size(15),
         ]
         .spacing(16),
+    ]
+    .spacing(10);
+
+    if !search_history.is_empty() {
+        let mut hist_row = row![text("Recent:").size(11.5)]
+            .spacing(5)
+            .align_y(Alignment::Center);
+        for item in search_history.iter().take(6) {
+            hist_row = hist_row.push(
+                button(text(item.as_str()).size(11))
+                    .padding([3, 7])
+                    .style(button::subtle)
+                    .on_press(Message::FindFormPickHistory(item.clone())),
+            );
+        }
+        hist_row = hist_row.push(space::horizontal()).push(
+            button(text("Clear").size(10.5))
+                .padding([3, 6])
+                .style(button::text)
+                .on_press(Message::FindFormClearHistory),
+        );
+        content = content.push(rule::horizontal(1)).push(hist_row);
+    }
+
+    content = content.push(
         row![
             space::horizontal(),
             button(text("Cancel").size(13))
@@ -490,12 +595,11 @@ pub fn view_find_files_modal<'a>(
                 .on_press(Message::ModalConfirm),
         ]
         .spacing(8),
-    ]
-    .spacing(10);
+    );
 
     let card = mouse_area(
         container(content)
-            .width(Length::Fixed(540.0))
+            .width(Length::Fixed(610.0))
             .padding(16)
             .style(card_style),
     )
