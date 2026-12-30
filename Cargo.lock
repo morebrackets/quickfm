@@ -3684,12 +3684,15 @@ dependencies = [
  "quickfm-preview",
  "quickfm-search",
  "quickfm-vfs",
+ "rustix 1.1.7",
  "serde",
  "tokio",
  "toml",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "x11-dl",
+ "x11rb",
 ]
 
 [[package]]

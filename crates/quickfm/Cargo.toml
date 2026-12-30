@@ -51,6 +51,9 @@ tokio.workspace = true
 toml.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["event", "fs", "pipe"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+x11-dl = "2.21"
+x11rb = "0.13"

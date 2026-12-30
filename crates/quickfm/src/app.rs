@@ -1,3 +1,4 @@
+use crate::dnd::{self, NativeDndEvent};
 use crate::icons::AssetCache;
 use crate::modals::{MODAL_INPUT_ID, clamped_point};
 use crate::palette::{FindFilesForm, PaletteMode, build_palette_entries};
@@ -8,6 +9,7 @@ use crate::tools::{BulkRenameModalState, PropertiesModalState, PropertiesTab};
 use crate::tree::{DirectoryTreeState, MillerColumn, load_miller_chain, load_subdirectories};
 use crate::utilities::{DiskAnalyzerState, DuplicatesModalState};
 use crate::wayland_activation;
+use crate::widgets::dnd_widgets::{DropDestination, hit_test_drop_target};
 use crate::widgets::virtual_view::{
     MarqueeSelection, VIRTUALIZE_GRID_THRESHOLD, VIRTUALIZE_LIST_THRESHOLD, VirtualViewport,
     marquee_hit_grid, marquee_hit_list, visible_grid_slice, visible_list_range,
@@ -264,7 +266,6 @@ pub enum Message {
     DeleteWorkspace(usize),
     ViewportScrolled(usize, scrollable::Viewport),
     EntryClicked(usize, PathBuf),
-    EntryDoubleClicked(usize, PathBuf),
     EntryMiddleClicked(usize, PathBuf),
     EntryRightClicked(usize, PathBuf),
     EmptyAreaRightClicked(usize),
@@ -278,6 +279,9 @@ pub enum Message {
     FinishPointerDrag,
     DragDropOnDir(PathBuf),
     ExternalFileDropped(PathBuf),
+    NativeDnd(NativeDndEvent),
+    DragHoverTargetResolved(Option<DropDestination>),
+    DropTargetResolved(PendingDrop, Option<DropDestination>),
     OpenSelected,
     OpenWithDesktopApp(DesktopApp),
     OpenPathInNewTab(PathBuf),
@@ -758,6 +762,22 @@ impl Pane {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct PendingDrag {
+    pub origin: Point,
+    pub paths: Vec<PathBuf>,
+    pub clicked_path: PathBuf,
+    pub collapse_to_single_on_release: bool,
+    pub activate_on_release: bool,
+    pub miller_navigate_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub enum PendingDrop {
+    SelfDrop { paths: Vec<PathBuf>, copy: bool },
+    ExternalDrop { paths: Vec<PathBuf> },
+}
+
 pub struct QuickFm {
     pub profile: Option<String>,
     pub chooser: Option<ChooserSession>,
@@ -803,7 +823,11 @@ pub struct QuickFm {
     pub jobs_drawer_open: bool,
     pub undo_journal: UndoJournal,
     pub marquee: Option<MarqueeSelection>,
+    pub pending_drag: Option<PendingDrag>,
     pub dragging_paths: Option<Vec<PathBuf>>,
+    pub drag_hover_target: Option<DropDestination>,
+    pub native_drag_active: bool,
+    last_drag_hit_test: Option<Instant>,
     pub window_size: Size,
     next_tab_id: u64,
     next_job_id: JobId,
@@ -1045,7 +1069,11 @@ impl QuickFm {
             jobs_drawer_open: false,
             undo_journal: UndoJournal::default(),
             marquee: None,
+            pending_drag: None,
             dragging_paths: None,
+            drag_hover_target: None,
+            native_drag_active: false,
+            last_drag_hit_test: None,
             window_size: Size::new(1280.0, 800.0),
             next_tab_id,
             next_job_id: 1,
@@ -1094,14 +1122,10 @@ impl QuickFm {
         } else {
             Task::none()
         };
-        let activate_startup = if app.pending_activation_token.is_some() {
-            window::oldest().then(|id| {
-                id.map(|id| Task::done(Message::WindowOpened(id)))
-                    .unwrap_or_else(Task::none)
-            })
-        } else {
-            Task::none()
-        };
+        let attach_startup = window::oldest().then(|id| {
+            id.map(|id| Task::done(Message::WindowOpened(id)))
+                .unwrap_or_else(Task::none)
+        });
         let schedule_shot = if app.screenshot_out.is_some() {
             Task::perform(
                 async {
@@ -1125,7 +1149,7 @@ impl QuickFm {
                 load_vols,
                 load_portal,
                 focus_chooser,
-                activate_startup,
+                attach_startup,
                 schedule_shot,
                 open_props,
             ]),
@@ -1140,6 +1164,63 @@ impl QuickFm {
         match &self.profile {
             Some(p) => format!("{} — QuickFM [{p}]", tab.title()),
             None => format!("{} — QuickFM", tab.title()),
+        }
+    }
+
+    pub fn is_dragging_within_dir(&self, dir: &Path) -> bool {
+        self.dragging_paths
+            .as_ref()
+            .is_some_and(|paths| !paths.is_empty() && paths.iter().all(|p| p.parent() == Some(dir)))
+    }
+
+    pub fn is_drop_dir_highlighted(&self, dir: &Path) -> bool {
+        let hovered =
+            self.drag_hover_target.as_ref() == Some(&DropDestination::Dir(dir.to_path_buf()));
+        if !hovered {
+            return false;
+        }
+        // Don't highlight a directory if one of the dragged items is that directory itself.
+        !self
+            .dragging_paths
+            .as_ref()
+            .is_some_and(|paths| paths.iter().any(|p| p == dir || dir.starts_with(p)))
+    }
+
+    fn execute_dir_drop(
+        &mut self,
+        sources: Vec<PathBuf>,
+        dest_dir: PathBuf,
+        copy: bool,
+        skip_same_parent: bool,
+    ) {
+        if sources.is_empty() || !dest_dir.is_dir() {
+            return;
+        }
+        let filtered: Vec<PathBuf> = sources
+            .into_iter()
+            .filter(|src| {
+                if src == &dest_dir || dest_dir.starts_with(src) {
+                    return false;
+                }
+                if (!copy || skip_same_parent) && src.parent() == Some(dest_dir.as_path()) {
+                    return false;
+                }
+                true
+            })
+            .collect();
+        if filtered.is_empty() {
+            return;
+        }
+        if copy {
+            self.enqueue_job(JobSpec::Copy {
+                sources: filtered,
+                dest_dir,
+            });
+        } else {
+            self.enqueue_job(JobSpec::Move {
+                sources: filtered,
+                dest_dir,
+            });
         }
     }
 
@@ -1388,6 +1469,9 @@ impl QuickFm {
         let watch = Subscription::run(watch_event_stream).map(Message::WatchStreamEvent);
 
         let mut subs = vec![events, jobs, watch];
+        if self.screenshot_out.is_none() {
+            subs.push(Subscription::run(dnd::dnd_event_stream).map(Message::NativeDnd));
+        }
         if self.chooser.is_none() && self.screenshot_out.is_none() {
             let fm1 = Subscription::run(file_manager1_stream).map(Message::FileManager1Event);
             let sock = ipc_socket_path(self.profile.as_deref());
@@ -1395,7 +1479,7 @@ impl QuickFm {
             subs.push(fm1);
             subs.push(ipc);
         }
-        if self.marquee.is_some() {
+        if self.marquee.is_some() || self.pending_drag.is_some() {
             subs.push(event::listen_with(|evt, _status, _id| match evt {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => {
                     record_cursor_pos(position);
@@ -1406,7 +1490,7 @@ impl QuickFm {
                 }
                 _ => None,
             }));
-        } else if self.dragging_paths.is_some() {
+        } else if self.dragging_paths.is_some() && !self.native_drag_active {
             subs.push(event::listen_with(|evt, _status, _id| match evt {
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                     Some(Message::FinishPointerDrag)
@@ -2383,10 +2467,16 @@ impl QuickFm {
             }
 
             Message::WindowOpened(id) => {
+                let attach_dnd = window::scale_factor(id).then(move |scale| {
+                    window::run(id, move |win| {
+                        let _ = dnd::attach_window(win, scale);
+                    })
+                    .discard()
+                });
                 if let Some(token) = self.pending_activation_token.take() {
-                    return activate_window_by_id(id, token);
+                    return Task::batch([attach_dnd, activate_window_by_id(id, token)]);
                 }
-                Task::none()
+                attach_dnd
             }
 
             Message::TakeScreenshot => window::oldest().then(|id| {
@@ -2468,6 +2558,20 @@ impl QuickFm {
                             .selection
                             .set_marquee_selection(selected_paths, additive);
                     }
+                } else if let Some(pd) = &self.pending_drag {
+                    let dx = pt.x - pd.origin.x;
+                    let dy = pt.y - pd.origin.y;
+                    if dx * dx + dy * dy >= 36.0
+                        && let Some(pd) = self.pending_drag.take()
+                    {
+                        let copy_preferred = self.modifiers.control();
+                        let paths = pd.paths;
+                        self.dragging_paths = Some(paths.clone());
+                        self.last_click = None;
+                        if dnd::start_file_drag(paths, copy_preferred) {
+                            self.native_drag_active = true;
+                        }
+                    }
                 }
                 Task::none()
             }
@@ -2475,6 +2579,7 @@ impl QuickFm {
             Message::StartMarquee => {
                 self.context_menu = None;
                 self.dropdown = None;
+                self.pending_drag = None;
                 let pos = last_cursor_pos();
                 self.cursor_pos = pos;
                 self.marquee = Some(MarqueeSelection {
@@ -2486,22 +2591,46 @@ impl QuickFm {
 
             Message::FinishPointerDrag => {
                 self.marquee = None;
-                self.dragging_paths = None;
+                if let Some(pd) = self.pending_drag.take() {
+                    if pd.collapse_to_single_on_release {
+                        self.active_tab_mut()
+                            .selection
+                            .click(pd.clicked_path.clone());
+                        if let Some(c) = &mut self.chooser
+                            && c.request.mode == ChooserMode::SaveFile
+                            && !pd.clicked_path.is_dir()
+                            && let Some(name) = pd.clicked_path.file_name()
+                        {
+                            c.filename_input = name.to_string_lossy().into_owned();
+                            c.confirm_overwrite = None;
+                        }
+                    }
+                    if pd.activate_on_release {
+                        self.last_click = None;
+                        return self.activate_path(pd.clicked_path);
+                    }
+                    if let Some(dir) = pd.miller_navigate_dir {
+                        return self.navigate_active(dir);
+                    }
+                    if self.config.preview_pane_visible {
+                        return self.request_preview_for_selected();
+                    }
+                }
+                if !self.native_drag_active {
+                    self.dragging_paths = None;
+                    self.drag_hover_target = None;
+                }
                 Task::none()
             }
 
             Message::DragDropOnDir(dest_dir) => {
+                if self.native_drag_active {
+                    return Task::none();
+                }
                 let Some(sources) = self.dragging_paths.take() else {
                     return Task::none();
                 };
-                if sources.is_empty() || !dest_dir.is_dir() {
-                    return Task::none();
-                }
-                if self.modifiers.control() {
-                    self.enqueue_job(JobSpec::Copy { sources, dest_dir });
-                } else {
-                    self.enqueue_job(JobSpec::Move { sources, dest_dir });
-                }
+                self.execute_dir_drop(sources, dest_dir, self.modifiers.control(), false);
                 Task::none()
             }
 
@@ -2519,6 +2648,122 @@ impl QuickFm {
                 });
                 Task::none()
             }
+
+            Message::NativeDnd(ev) => match ev {
+                NativeDndEvent::DragStarted => {
+                    self.native_drag_active = true;
+                    Task::none()
+                }
+                NativeDndEvent::DragEnded => {
+                    self.native_drag_active = false;
+                    self.dragging_paths = None;
+                    self.pending_drag = None;
+                    self.drag_hover_target = None;
+                    Task::none()
+                }
+                NativeDndEvent::DragEntered { x, y } => {
+                    self.last_drag_hit_test = Some(Instant::now());
+                    hit_test_drop_target(Point::new(x, y)).map(Message::DragHoverTargetResolved)
+                }
+                NativeDndEvent::DragMoved { x, y } => {
+                    let due = self
+                        .last_drag_hit_test
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(32));
+                    if due {
+                        self.last_drag_hit_test = Some(Instant::now());
+                        hit_test_drop_target(Point::new(x, y)).map(Message::DragHoverTargetResolved)
+                    } else {
+                        Task::none()
+                    }
+                }
+                NativeDndEvent::DragLeft => {
+                    self.drag_hover_target = None;
+                    Task::none()
+                }
+                NativeDndEvent::SelfDrop { x, y, paths, copy } => {
+                    self.drag_hover_target = None;
+                    self.dragging_paths = None;
+                    self.pending_drag = None;
+                    self.native_drag_active = false;
+                    hit_test_drop_target(Point::new(x, y)).map(move |dest| {
+                        Message::DropTargetResolved(
+                            PendingDrop::SelfDrop {
+                                paths: paths.clone(),
+                                copy,
+                            },
+                            dest,
+                        )
+                    })
+                }
+                NativeDndEvent::ExternalDrop { x, y, paths } => {
+                    self.drag_hover_target = None;
+                    hit_test_drop_target(Point::new(x, y)).map(move |dest| {
+                        Message::DropTargetResolved(
+                            PendingDrop::ExternalDrop {
+                                paths: paths.clone(),
+                            },
+                            dest,
+                        )
+                    })
+                }
+            },
+
+            Message::DragHoverTargetResolved(dest) => {
+                self.drag_hover_target = dest;
+                Task::none()
+            }
+
+            Message::DropTargetResolved(drop, dest) => match drop {
+                PendingDrop::SelfDrop { paths, copy } => {
+                    let do_copy = copy || self.modifiers.control();
+                    match dest {
+                        Some(DropDestination::Trash) => {
+                            if !paths.is_empty() {
+                                self.enqueue_job(JobSpec::Trash { targets: paths });
+                            }
+                        }
+                        Some(DropDestination::Dir(dest_dir))
+                        | Some(DropDestination::PaneDir { dir: dest_dir, .. }) => {
+                            self.execute_dir_drop(paths, dest_dir, do_copy, false);
+                        }
+                        None => {}
+                    }
+                    Task::none()
+                }
+                PendingDrop::ExternalDrop { paths } => {
+                    if paths.is_empty() {
+                        return Task::none();
+                    }
+                    match dest {
+                        Some(DropDestination::Trash) => {
+                            self.enqueue_job(JobSpec::Trash { targets: paths });
+                            Task::none()
+                        }
+                        Some(DropDestination::Dir(dest_dir)) => {
+                            self.execute_dir_drop(paths, dest_dir, true, true);
+                            Task::none()
+                        }
+                        Some(DropDestination::PaneDir { pane_idx, dir }) => {
+                            if pane_idx < 2 && (pane_idx == 0 || self.dual_pane) {
+                                self.active_pane = pane_idx;
+                            }
+                            if paths.len() == 1 && paths[0].is_dir() && self.modifiers.is_empty() {
+                                return self.navigate_active(paths[0].clone());
+                            }
+                            self.execute_dir_drop(paths, dir, true, true);
+                            Task::none()
+                        }
+                        None => {
+                            if paths.len() == 1 && paths[0].is_dir() && self.modifiers.is_empty() {
+                                return self.navigate_active(paths[0].clone());
+                            }
+                            let dest_dir = self.active_tab().current_dir().to_path_buf();
+                            self.execute_dir_drop(paths, dest_dir, true, true);
+                            Task::none()
+                        }
+                    }
+                }
+            },
 
             Message::WindowResized(size) => {
                 self.window_size = size;
@@ -2933,12 +3178,34 @@ impl QuickFm {
 
             Message::MillerEntryClicked(pane_idx, path, is_dir) => {
                 self.active_pane = pane_idx.min(1);
-                if is_dir {
-                    self.navigate_active(path)
-                } else {
-                    self.active_tab_mut().selection.click(path);
-                    Task::none()
+                self.context_menu = None;
+                self.dropdown = None;
+                let now = Instant::now();
+                let is_double = !is_dir
+                    && self.modifiers.is_empty()
+                    && self.last_click.as_ref().is_some_and(|(prev, ts)| {
+                        *prev == path && now.duration_since(*ts) <= DOUBLE_CLICK_WINDOW
+                    });
+                if is_double {
+                    self.last_click = None;
+                    self.pending_drag = None;
+                    return self.activate_path(path);
                 }
+
+                self.active_tab_mut().selection.click(path.clone());
+                self.last_click = (!is_dir).then(|| (path.clone(), now));
+                self.pending_drag = Some(PendingDrag {
+                    origin: last_cursor_pos(),
+                    paths: vec![path.clone()],
+                    clicked_path: path.clone(),
+                    collapse_to_single_on_release: false,
+                    activate_on_release: !is_dir && self.config.single_click_activate,
+                    miller_navigate_dir: is_dir.then_some(path),
+                });
+                if !is_dir && self.config.preview_pane_visible {
+                    return self.request_preview_for_selected();
+                }
+                Task::none()
             }
 
             Message::MillerChainLoaded {
@@ -2974,7 +3241,15 @@ impl QuickFm {
                         *prev == path && now.duration_since(*ts) <= DOUBLE_CLICK_WINDOW
                     });
 
-                if mods.shift() {
+                let mut collapse_to_single_on_release = false;
+                let mut activate_on_release = false;
+
+                if is_double {
+                    self.last_click = None;
+                    self.pending_drag = None;
+                    self.dragging_paths = None;
+                    return self.activate_path(path);
+                } else if mods.shift() {
                     self.active_tab_mut().selection.shift_click(
                         path.clone(),
                         &ordered,
@@ -2985,26 +3260,38 @@ impl QuickFm {
                     self.active_tab_mut().selection.ctrl_click(path.clone());
                     self.last_click = None;
                 } else {
-                    self.active_tab_mut().selection.click(path.clone());
-                    // In SaveFile chooser mode, single-clicking a file fills the filename box.
-                    if let Some(c) = &mut self.chooser
-                        && c.request.mode == ChooserMode::SaveFile
-                        && !path.is_dir()
-                        && let Some(name) = path.file_name()
-                    {
-                        c.filename_input = name.to_string_lossy().into_owned();
-                        c.confirm_overwrite = None;
+                    let keep_multi = self.active_tab().selection.is_selected(&path)
+                        && self.active_tab().selection.len() > 1;
+                    if keep_multi {
+                        collapse_to_single_on_release = true;
+                    } else {
+                        self.active_tab_mut().selection.click(path.clone());
+                        // In SaveFile chooser mode, single-clicking a file fills the filename box.
+                        if let Some(c) = &mut self.chooser
+                            && c.request.mode == ChooserMode::SaveFile
+                            && !path.is_dir()
+                            && let Some(name) = path.file_name()
+                        {
+                            c.filename_input = name.to_string_lossy().into_owned();
+                            c.confirm_overwrite = None;
+                        }
                     }
-                    if is_double || self.config.single_click_activate {
-                        self.last_click = None;
-                        return self.activate_path(path);
-                    }
-                    self.last_click = Some((path, now));
+                    activate_on_release = self.config.single_click_activate;
+                    self.last_click = Some((path.clone(), now));
                 }
 
                 let targets = self.active_tab().selection.effective_targets(&ordered);
-                if !targets.is_empty() {
-                    self.dragging_paths = Some(targets);
+                if !targets.is_empty() && self.active_tab().selection.is_selected(&path) {
+                    self.pending_drag = Some(PendingDrag {
+                        origin: last_cursor_pos(),
+                        paths: targets,
+                        clicked_path: path,
+                        collapse_to_single_on_release,
+                        activate_on_release,
+                        miller_navigate_dir: None,
+                    });
+                } else {
+                    self.pending_drag = None;
                 }
 
                 self.status_notice = None;
@@ -3014,17 +3301,10 @@ impl QuickFm {
                 Task::none()
             }
 
-            Message::EntryDoubleClicked(pane_idx, path) => {
-                self.active_pane = pane_idx.min(1);
-                self.context_menu = None;
-                self.last_click = None;
-                self.dragging_paths = None;
-                self.activate_path(path)
-            }
-
             Message::EntryMiddleClicked(pane_idx, path) => {
                 self.active_pane = pane_idx.min(1);
                 self.context_menu = None;
+                self.pending_drag = None;
                 let is_dir = self
                     .active_tab()
                     .entries
@@ -3042,6 +3322,7 @@ impl QuickFm {
             Message::EntryRightClicked(pane_idx, path) => {
                 self.active_pane = pane_idx.min(1);
                 self.dropdown = None;
+                self.pending_drag = None;
                 let entry_ref = self.active_tab().entries.iter().find(|e| e.path == path);
                 let is_dir = entry_ref
                     .map(|e| e.is_directory())

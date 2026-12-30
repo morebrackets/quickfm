@@ -9,6 +9,7 @@ use crate::palette::view_inspector_pane;
 use crate::prefetch::DirPrefetcher;
 use crate::ui_icons::{IconTone, UiIcon, icon};
 use crate::ui_theme::{self, UiPalette};
+use crate::widgets::dnd_widgets::{DraggableEntry, DropDestination, drop_zone};
 use crate::widgets::virtual_view::{hover_prefetch, virtual_grid, virtual_list};
 use humansize::{BINARY, format_size};
 use iced::alignment::Vertical;
@@ -466,7 +467,16 @@ fn view_pane_container<'a>(app: &'a QuickFm, pane_idx: usize) -> Element<'a, Mes
     let tab = pane.active();
     let is_active_pane = app.active_pane == pane_idx;
 
-    let file_pane = view_file_pane(app, pane_idx, tab);
+    let mut file_pane = view_file_pane(app, pane_idx, tab);
+    if let Location::Local(dir) = &tab.location {
+        let pane_dest = DropDestination::PaneDir {
+            pane_idx,
+            dir: dir.clone(),
+        };
+        let highlighted =
+            app.drag_hover_target.as_ref() == Some(&pane_dest) && !app.is_dragging_within_dir(dir);
+        file_pane = drop_zone(file_pane, pane_dest, 1, highlighted, 4.0);
+    }
 
     let inner = if app.chooser.is_some() {
         column![file_pane].width(Length::Fill).height(Length::Fill)
@@ -546,14 +556,21 @@ fn view_pane_tabs<'a>(
             );
         }
 
-        let select_btn = mouse_area(
-            button(tab_content)
-                .padding([5, 10])
-                .style(move |t, s| ui_theme::tab_btn(t, s, is_active, is_active_pane))
-                .on_press(Message::SelectTab(pane_idx, idx)),
-        )
-        .on_right_press(Message::TogglePinTab(pane_idx, idx))
-        .on_release(Message::DragDropOnDir(tab.current_dir().to_path_buf()));
+        let tab_dir = tab.current_dir().to_path_buf();
+        let select_btn = drop_zone(
+            mouse_area(
+                button(tab_content)
+                    .padding([5, 10])
+                    .style(move |t, s| ui_theme::tab_btn(t, s, is_active, is_active_pane))
+                    .on_press(Message::SelectTab(pane_idx, idx)),
+            )
+            .on_right_press(Message::TogglePinTab(pane_idx, idx))
+            .on_release(Message::DragDropOnDir(tab_dir.clone())),
+            DropDestination::Dir(tab_dir.clone()),
+            2,
+            app.is_drop_dir_highlighted(&tab_dir),
+            7.0,
+        );
 
         tab_row = tab_row.push(select_btn);
     }
@@ -718,12 +735,15 @@ fn view_sidebar<'a>(app: &'a QuickFm, tab: &'a Tab) -> Element<'a, Message> {
                     items = items.push(view_place_button(
                         place,
                         matches!(&tab.location, Location::Local(p) if p == &place.path),
+                        app.is_drop_dir_highlighted(&place.path),
                         &app.prefetcher,
                     ));
                 }
 
                 let trash_active = matches!(tab.location, Location::Trash);
-                items = items.push(
+                let trash_highlighted =
+                    app.drag_hover_target.as_ref() == Some(&DropDestination::Trash);
+                items = items.push(drop_zone(
                     button(
                         row![
                             icon(
@@ -744,7 +764,11 @@ fn view_sidebar<'a>(app: &'a QuickFm, tab: &'a Tab) -> Element<'a, Message> {
                     .padding([6, 10])
                     .style(move |t, s| ui_theme::sidebar_row_btn(t, s, trash_active))
                     .on_press(Message::OpenTrash),
-                );
+                    DropDestination::Trash,
+                    2,
+                    trash_highlighted,
+                    7.0,
+                ));
 
                 let cur_bookmarked = app.bookmarks.iter().any(|b| b.path == current);
                 items = items.push(space().height(12)).push(
@@ -784,34 +808,40 @@ fn view_sidebar<'a>(app: &'a QuickFm, tab: &'a Tab) -> Element<'a, Message> {
                 } else {
                     for bm in &app.bookmarks {
                         let active = current == bm.path;
-                        let nav_btn = hover_prefetch(
-                            mouse_area(
-                                button(
-                                    row![
-                                        icon(
-                                            UiIcon::Star,
-                                            14.0,
-                                            if active {
-                                                IconTone::Accent
-                                            } else {
-                                                IconTone::Custom(Color::from_rgb8(230, 179, 64))
-                                            },
-                                        ),
-                                        text(&bm.name).size(12.5).width(Length::Fill),
-                                    ]
-                                    .spacing(9)
-                                    .align_y(Alignment::Center),
+                        let nav_btn = drop_zone(
+                            hover_prefetch(
+                                mouse_area(
+                                    button(
+                                        row![
+                                            icon(
+                                                UiIcon::Star,
+                                                14.0,
+                                                if active {
+                                                    IconTone::Accent
+                                                } else {
+                                                    IconTone::Custom(Color::from_rgb8(230, 179, 64))
+                                                },
+                                            ),
+                                            text(&bm.name).size(12.5).width(Length::Fill),
+                                        ]
+                                        .spacing(9)
+                                        .align_y(Alignment::Center),
+                                    )
+                                    .width(Length::Fill)
+                                    .padding([6, 10])
+                                    .style(move |t, s| ui_theme::sidebar_row_btn(t, s, active))
+                                    .on_press(Message::NavigateTo(bm.path.clone())),
                                 )
-                                .width(Length::Fill)
-                                .padding([6, 10])
-                                .style(move |t, s| ui_theme::sidebar_row_btn(t, s, active))
-                                .on_press(Message::NavigateTo(bm.path.clone())),
-                            )
-                            .on_middle_press(Message::OpenPathInNewTab(bm.path.clone()))
-                            .on_right_press(Message::BookmarkRightClicked(bm.path.clone()))
-                            .on_release(Message::DragDropOnDir(bm.path.clone())),
-                            bm.path.clone(),
-                            Arc::clone(&app.prefetcher),
+                                .on_middle_press(Message::OpenPathInNewTab(bm.path.clone()))
+                                .on_right_press(Message::BookmarkRightClicked(bm.path.clone()))
+                                .on_release(Message::DragDropOnDir(bm.path.clone())),
+                                bm.path.clone(),
+                                Arc::clone(&app.prefetcher),
+                            ),
+                            DropDestination::Dir(bm.path.clone()),
+                            2,
+                            app.is_drop_dir_highlighted(&bm.path),
+                            7.0,
                         );
 
                         items = items.push(nav_btn);
@@ -868,29 +898,35 @@ fn view_sidebar<'a>(app: &'a QuickFm, tab: &'a Tab) -> Element<'a, Message> {
                     .style(|t, s| ui_theme::icon_btn(t, s, false))
                     .on_press(Message::TreeToggleExpand(path.clone()));
 
-                    let nav_btn = hover_prefetch(
-                        button(
-                            row![
-                                icon(
-                                    UiIcon::Folder,
-                                    14.0,
-                                    if active {
-                                        IconTone::Accent
-                                    } else {
-                                        IconTone::Secondary
-                                    },
-                                ),
-                                text(label).size(12.5),
-                            ]
-                            .spacing(7)
-                            .align_y(Alignment::Center),
-                        )
-                        .width(Length::Fill)
-                        .padding([5, 8])
-                        .style(move |t, s| ui_theme::sidebar_row_btn(t, s, active))
-                        .on_press(Message::NavigateTo(path.clone())),
-                        path,
-                        Arc::clone(&app.prefetcher),
+                    let nav_btn = drop_zone(
+                        hover_prefetch(
+                            button(
+                                row![
+                                    icon(
+                                        UiIcon::Folder,
+                                        14.0,
+                                        if active {
+                                            IconTone::Accent
+                                        } else {
+                                            IconTone::Secondary
+                                        },
+                                    ),
+                                    text(label).size(12.5),
+                                ]
+                                .spacing(7)
+                                .align_y(Alignment::Center),
+                            )
+                            .width(Length::Fill)
+                            .padding([5, 8])
+                            .style(move |t, s| ui_theme::sidebar_row_btn(t, s, active))
+                            .on_press(Message::NavigateTo(path.clone())),
+                            path.clone(),
+                            Arc::clone(&app.prefetcher),
+                        ),
+                        DropDestination::Dir(path.clone()),
+                        2,
+                        app.is_drop_dir_highlighted(&path),
+                        7.0,
                     );
 
                     rows = rows.push(
@@ -1046,6 +1082,7 @@ fn view_volume_device<'a>(
 fn view_place_button<'a>(
     place: &'a Place,
     active: bool,
+    drop_highlighted: bool,
     prefetcher: &Arc<DirPrefetcher>,
 ) -> Element<'a, Message> {
     let kind_icon = match place.kind {
@@ -1083,7 +1120,14 @@ fn view_place_button<'a>(
     )
     .on_release(Message::DragDropOnDir(place.path.clone()));
 
-    hover_prefetch(area, place.path.clone(), Arc::clone(prefetcher))
+    let prefetched = hover_prefetch(area, place.path.clone(), Arc::clone(prefetcher));
+    drop_zone(
+        prefetched,
+        DropDestination::Dir(place.path.clone()),
+        2,
+        drop_highlighted,
+        7.0,
+    )
 }
 
 fn view_file_pane<'a>(app: &'a QuickFm, pane_idx: usize, tab: &'a Tab) -> Element<'a, Message> {
@@ -1302,26 +1346,37 @@ fn view_miller_columns<'a>(
                 item_row = item_row.push(icon(UiIcon::ChevronSmallRight, 12.0, IconTone::Muted));
             }
 
-            let btn = button(item_row)
-                .width(Length::Fill)
-                .padding([5, 8])
-                .style(move |t, s| ui_theme::sidebar_row_btn(t, s, is_active))
-                .on_press(Message::MillerEntryClicked(
-                    pane_idx,
-                    entry.path.clone(),
-                    entry.is_directory(),
-                ));
+            let mut item_widget = DraggableEntry::new(item_row, move |t, s| {
+                ui_theme::sidebar_row_btn(t, s, is_active)
+            })
+            .width(Length::Fill)
+            .padding([5, 8])
+            .on_left_press(Message::MillerEntryClicked(
+                pane_idx,
+                entry.path.clone(),
+                entry.is_directory(),
+            ))
+            .on_right_press(Message::EntryRightClicked(pane_idx, entry.path.clone()));
 
-            let area = mouse_area(btn)
-                .on_double_click(Message::EntryDoubleClicked(pane_idx, entry.path.clone()))
-                .on_right_press(Message::EntryRightClicked(pane_idx, entry.path.clone()));
+            if entry.is_directory() {
+                item_widget =
+                    item_widget.on_left_release(Message::DragDropOnDir(entry.path.clone()));
+            }
 
-            let item_el: Element<'a, Message> =
-                if entry.is_directory() && entry.access != AccessLevel::NoAccess {
-                    hover_prefetch(area, entry.path.clone(), Arc::clone(&app.prefetcher))
-                } else {
-                    area.into()
-                };
+            let mut item_el: Element<'a, Message> = item_widget.into();
+            if entry.is_directory() {
+                if entry.access != AccessLevel::NoAccess {
+                    item_el =
+                        hover_prefetch(item_el, entry.path.clone(), Arc::clone(&app.prefetcher));
+                }
+                item_el = drop_zone(
+                    item_el,
+                    DropDestination::Dir(entry.path.clone()),
+                    3,
+                    app.is_drop_dir_highlighted(&entry.path),
+                    7.0,
+                );
+            }
             list = list.push(item_el);
         }
 
@@ -1605,26 +1660,35 @@ fn view_entry_row<'a>(
             .into();
     }
 
-    let btn = button(row_content)
-        .width(Length::Fill)
-        .height(Length::Fixed(34.0))
-        .padding([4, 12])
-        .style(move |t, s| ui_theme::file_row_btn(t, s, is_selected, is_cursor, alt_row))
-        .on_press(Message::EntryClicked(pane_idx, entry.path.clone()));
-
-    let mut area = mouse_area(btn)
-        .on_double_click(Message::EntryDoubleClicked(pane_idx, entry.path.clone()))
-        .on_middle_press(Message::EntryMiddleClicked(pane_idx, entry.path.clone()))
-        .on_right_press(Message::EntryRightClicked(pane_idx, entry.path.clone()));
+    let mut item = DraggableEntry::new(row_content, move |t, s| {
+        ui_theme::file_row_btn(t, s, is_selected, is_cursor, alt_row)
+    })
+    .width(Length::Fill)
+    .height(Length::Fixed(34.0))
+    .padding([4, 12])
+    .on_left_press(Message::EntryClicked(pane_idx, entry.path.clone()))
+    .on_middle_press(Message::EntryMiddleClicked(pane_idx, entry.path.clone()))
+    .on_right_press(Message::EntryRightClicked(pane_idx, entry.path.clone()));
 
     if entry.is_directory() {
-        area = area.on_release(Message::DragDropOnDir(entry.path.clone()));
-        if matches!(tab.location, Location::Local(_)) && entry.access != AccessLevel::NoAccess {
-            return hover_prefetch(area, entry.path.clone(), Arc::clone(&app.prefetcher));
-        }
+        item = item.on_left_release(Message::DragDropOnDir(entry.path.clone()));
     }
 
-    area.into()
+    let mut el: Element<'a, Message> = item.into();
+    if entry.is_directory() {
+        if matches!(tab.location, Location::Local(_)) && entry.access != AccessLevel::NoAccess {
+            el = hover_prefetch(el, entry.path.clone(), Arc::clone(&app.prefetcher));
+        }
+        el = drop_zone(
+            el,
+            DropDestination::Dir(entry.path.clone()),
+            3,
+            app.is_drop_dir_highlighted(&entry.path),
+            7.0,
+        );
+    }
+
+    el
 }
 
 fn view_compact_tile<'a>(
@@ -1651,29 +1715,37 @@ fn view_compact_tile<'a>(
     };
     let label = truncate_label(&entry.name, 22);
 
-    let btn = button(
+    let mut item = DraggableEntry::new(
         row![icon_el, text(label).size(12.5)]
             .spacing(8)
             .align_y(Alignment::Center),
+        move |t, s| ui_theme::file_card_btn(t, s, is_selected),
     )
     .width(Length::Fixed(216.0))
     .height(Length::Fixed(34.0))
     .padding([5, 10])
-    .style(move |t, s| ui_theme::file_card_btn(t, s, is_selected))
-    .on_press(Message::EntryClicked(pane_idx, entry.path.clone()));
-
-    let mut area = mouse_area(btn)
-        .on_double_click(Message::EntryDoubleClicked(pane_idx, entry.path.clone()))
-        .on_middle_press(Message::EntryMiddleClicked(pane_idx, entry.path.clone()))
-        .on_right_press(Message::EntryRightClicked(pane_idx, entry.path.clone()));
+    .on_left_press(Message::EntryClicked(pane_idx, entry.path.clone()))
+    .on_middle_press(Message::EntryMiddleClicked(pane_idx, entry.path.clone()))
+    .on_right_press(Message::EntryRightClicked(pane_idx, entry.path.clone()));
 
     if entry.is_directory() {
-        area = area.on_release(Message::DragDropOnDir(entry.path.clone()));
-        if matches!(tab.location, Location::Local(_)) && entry.access != AccessLevel::NoAccess {
-            return hover_prefetch(area, entry.path.clone(), Arc::clone(&app.prefetcher));
-        }
+        item = item.on_left_release(Message::DragDropOnDir(entry.path.clone()));
     }
-    area.into()
+
+    let mut el: Element<'a, Message> = item.into();
+    if entry.is_directory() {
+        if matches!(tab.location, Location::Local(_)) && entry.access != AccessLevel::NoAccess {
+            el = hover_prefetch(el, entry.path.clone(), Arc::clone(&app.prefetcher));
+        }
+        el = drop_zone(
+            el,
+            DropDestination::Dir(entry.path.clone()),
+            3,
+            app.is_drop_dir_highlighted(&entry.path),
+            10.0,
+        );
+    }
+    el
 }
 
 fn view_icon_card<'a>(
@@ -1738,25 +1810,33 @@ fn view_icon_card<'a>(
         card = card.push(size_el);
     }
 
-    let btn = button(card)
-        .width(Length::Fixed(w))
-        .height(Length::Fixed(h))
-        .padding([8, 8])
-        .style(move |t, s| ui_theme::file_card_btn(t, s, is_selected))
-        .on_press(Message::EntryClicked(pane_idx, entry.path.clone()));
-
-    let mut area = mouse_area(btn)
-        .on_double_click(Message::EntryDoubleClicked(pane_idx, entry.path.clone()))
-        .on_middle_press(Message::EntryMiddleClicked(pane_idx, entry.path.clone()))
-        .on_right_press(Message::EntryRightClicked(pane_idx, entry.path.clone()));
+    let mut item =
+        DraggableEntry::new(card, move |t, s| ui_theme::file_card_btn(t, s, is_selected))
+            .width(Length::Fixed(w))
+            .height(Length::Fixed(h))
+            .padding([8, 8])
+            .on_left_press(Message::EntryClicked(pane_idx, entry.path.clone()))
+            .on_middle_press(Message::EntryMiddleClicked(pane_idx, entry.path.clone()))
+            .on_right_press(Message::EntryRightClicked(pane_idx, entry.path.clone()));
 
     if entry.is_directory() {
-        area = area.on_release(Message::DragDropOnDir(entry.path.clone()));
-        if matches!(tab.location, Location::Local(_)) && entry.access != AccessLevel::NoAccess {
-            return hover_prefetch(area, entry.path.clone(), Arc::clone(&app.prefetcher));
-        }
+        item = item.on_left_release(Message::DragDropOnDir(entry.path.clone()));
     }
-    area.into()
+
+    let mut el: Element<'a, Message> = item.into();
+    if entry.is_directory() {
+        if matches!(tab.location, Location::Local(_)) && entry.access != AccessLevel::NoAccess {
+            el = hover_prefetch(el, entry.path.clone(), Arc::clone(&app.prefetcher));
+        }
+        el = drop_zone(
+            el,
+            DropDestination::Dir(entry.path.clone()),
+            3,
+            app.is_drop_dir_highlighted(&entry.path),
+            10.0,
+        );
+    }
+    el
 }
 
 fn truncate_label(s: &str, max_chars: usize) -> String {

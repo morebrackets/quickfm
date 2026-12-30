@@ -1,4 +1,5 @@
 mod app;
+mod dnd;
 mod icons;
 mod modals;
 mod palette;
