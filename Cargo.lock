@@ -3720,6 +3720,7 @@ dependencies = [
 name = "quickfm-linux"
 version = "1.0.0"
 dependencies = [
+ "chrono",
  "dirs 7.0.0",
  "freedesktop-desktop-entry",
  "freedesktop-icons",

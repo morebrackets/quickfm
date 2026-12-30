@@ -26,21 +26,23 @@ use quickfm_core::{
     GitRepoStatus, IpcCommand, JobControl, JobEvent, JobId, JobOutcome, JobProgress, JobSpec,
     KeymapMode, MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL, NavigationHistory, PaneSession, Place,
     RecursiveStats, SelectionState, SessionState, SidebarMode, SortColumn, SortSpec,
-    SplitOrientation, TabSession, UndoAction, UndoJournal, ViewMode, VimAction, VimState,
-    WorkspaceLayout, apply_unix_permissions, complete_path_prefix, compute_checksums,
-    compute_recursive_stats, copy_text_to_system_clipboard, default_places, execute_bulk_rename,
-    execute_redo, execute_undo, filename_stem_range, ipc_socket_path, list_templates, load_config,
-    load_folder_prefs, load_session, mounted_volumes, nearest_existing_ancestor, open_terminal_in,
-    parse_octal_mode, preview_bulk_rename, query_git_status, read_files_from_system_clipboard,
-    read_text_from_system_clipboard, run_ipc_server, save_config, save_folder_prefs, save_session,
-    sort_entries, spawn_job, state_dir, write_files_to_system_clipboard, zoom_percent,
+    SplitOrientation, StarredStore, TabSession, UndoAction, UndoJournal, ViewMode, VimAction,
+    VimState, WorkspaceLayout, apply_unix_permissions, complete_path_prefix, compute_checksums,
+    compute_recursive_stats, copy_text_to_system_clipboard, default_places, entry_from_path_sync,
+    execute_bulk_rename, execute_redo, execute_undo, filename_stem_range, ipc_socket_path,
+    list_templates, load_config, load_folder_prefs, load_session, load_starred, mounted_volumes,
+    nearest_existing_ancestor, open_terminal_in, parse_octal_mode, preview_bulk_rename,
+    query_git_status, read_files_from_system_clipboard, read_text_from_system_clipboard,
+    run_ipc_server, save_config, save_folder_prefs, save_session, save_starred, sort_entries,
+    spawn_job, state_dir, write_files_to_system_clipboard, zoom_percent,
 };
 use quickfm_linux::{
     Bookmark, ChooserMode, ChooserRequest, ChooserResponse, CustomAction, DesktopApp,
-    FileManager1Request, PortalAppearance, VolumeDevice, apps_for_mime, default_app_for_mime,
-    discover_desktop_apps, eject_drive, is_image_path, is_ubuntu_dock_mount_path,
-    launch_desktop_app, list_network_and_fstab_volumes_sync, list_volumes, load_custom_actions,
-    load_gtk_bookmarks, matching_actions, mount_volume, query_portal_appearance, rename_bookmark,
+    FileManager1Request, PortalAppearance, VolumeDevice, apps_for_mime, clear_recent_files,
+    default_app_for_mime, discover_desktop_apps, eject_drive, is_image_path,
+    is_ubuntu_dock_mount_path, launch_desktop_app, list_network_and_fstab_volumes_sync,
+    list_volumes, load_custom_actions, load_gtk_bookmarks, load_recent_files, matching_actions,
+    mount_volume, query_portal_appearance, record_recent_file, remove_recent_file, rename_bookmark,
     run_custom_action, save_chooser_response, save_gtk_bookmarks, serve_file_manager1,
     set_default_app_for_mime, toggle_bookmark, unmount_volume, unstick_ubuntu_dock_mounts_async,
     unstick_ubuntu_dock_trash_async,
@@ -202,6 +204,20 @@ pub enum Message {
         status: Option<GitRepoStatus>,
     },
     OpenTrash,
+    OpenRecent,
+    OpenStarred,
+    ToggleStarPath(PathBuf),
+    RemoveRecentPath(PathBuf),
+    ClearRecentFiles,
+    OpenConnectServerModal,
+    ConnectServerProtocol(ServerProtocol),
+    ConnectServerField(&'static str, String),
+    ConnectServerSubmit,
+    ConnectServerPickRecent(String),
+    ConnectServerMountFinished {
+        uri: String,
+        result: Result<(), String>,
+    },
     RestoreSelectedTrash,
     PurgeSelectedTrash,
     EmptyTrash,
@@ -395,6 +411,7 @@ pub enum Shortcut {
     DeselectAll,
     OpenPreferences,
     OpenShortcuts,
+    OpenConnectServer,
     Escape,
     OpenSelected,
     MoveUp(bool),
@@ -448,6 +465,105 @@ pub struct PendingConflict {
     pub apply_to_all: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerProtocol {
+    Sftp,
+    Smb,
+    Dav,
+    Davs,
+}
+
+impl ServerProtocol {
+    pub fn scheme(self) -> &'static str {
+        match self {
+            Self::Sftp => "sftp",
+            Self::Smb => "smb",
+            Self::Dav => "dav",
+            Self::Davs => "davs",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sftp => "SFTP (SSH)",
+            Self::Smb => "SMB / Windows",
+            Self::Dav => "WebDAV",
+            Self::Davs => "WebDAV (HTTPS)",
+        }
+    }
+
+    pub fn default_port(self) -> &'static str {
+        match self {
+            Self::Sftp => "22",
+            Self::Smb => "445",
+            Self::Dav => "80",
+            Self::Davs => "443",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ConnectServerState {
+    pub protocol: ServerProtocol,
+    pub host: String,
+    pub port: String,
+    pub path: String,
+    pub username: String,
+    pub error: Option<String>,
+    pub connecting: bool,
+}
+
+impl Default for ConnectServerState {
+    fn default() -> Self {
+        Self {
+            protocol: ServerProtocol::Sftp,
+            host: String::new(),
+            port: String::new(),
+            path: "/".to_string(),
+            username: String::new(),
+            error: None,
+            connecting: false,
+        }
+    }
+}
+
+impl ConnectServerState {
+    pub fn build_uri(&self) -> Option<String> {
+        let host = self.host.trim();
+        if host.is_empty() {
+            return None;
+        }
+        // Allow users to paste a full URI directly into the Host box.
+        if host.contains("://") {
+            return Some(host.to_string());
+        }
+        let user = self.username.trim();
+        let port = self.port.trim();
+        let raw_path = self.path.trim();
+        let clean_path = if raw_path.is_empty() {
+            "/".to_string()
+        } else if raw_path.starts_with('/') {
+            raw_path.to_string()
+        } else {
+            format!("/{raw_path}")
+        };
+        let auth_user = if user.is_empty() {
+            String::new()
+        } else {
+            format!("{user}@")
+        };
+        let auth_port = if port.is_empty() || port == self.protocol.default_port() {
+            String::new()
+        } else {
+            format!(":{port}")
+        };
+        Some(format!(
+            "{}://{auth_user}{host}{auth_port}{clean_path}",
+            self.protocol.scheme()
+        ))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ActiveModal {
     CreateDir {
@@ -476,6 +592,7 @@ pub enum ActiveModal {
     },
     Preferences(PreferencesModalState),
     Shortcuts,
+    ConnectServer(ConnectServerState),
     Palette {
         mode: PaletteMode,
         query: String,
@@ -827,6 +944,8 @@ pub struct QuickFm {
     pub closed_tabs: Vec<PathBuf>,
     pub places: Vec<Place>,
     pub bookmarks: Vec<Bookmark>,
+    pub starred: StarredStore,
+    pub recent_servers: Vec<String>,
     pub volumes: Vec<VolumeDevice>,
     pub tree: DirectoryTreeState,
     pub templates: Vec<FileTemplate>,
@@ -879,7 +998,9 @@ impl QuickFm {
         let profile = launch.profile.clone();
         let config = load_config(profile.as_deref());
         let folder_prefs = load_folder_prefs(profile.as_deref());
+        let starred = load_starred(profile.as_deref());
         let session = load_session(profile.as_deref());
+        let recent_servers = session.recent_servers.clone();
         let themes = load_all_themes(profile.as_deref());
         let active_theme = resolve_theme(&themes, &config.theme);
 
@@ -1052,6 +1173,8 @@ impl QuickFm {
             closed_tabs: Vec::new(),
             places: default_places(),
             bookmarks: load_gtk_bookmarks(),
+            starred,
+            recent_servers,
             volumes: if std::env::var_os("QUICKFM_HIDE_HOST_VOLUMES").is_some() {
                 Vec::new()
             } else {
@@ -1363,6 +1486,9 @@ impl QuickFm {
                     (Key::Named(Named::F1), m) if m.is_empty() => Some(Shortcut::OpenShortcuts),
                     (Key::Character(","), m) if m.control() && !m.alt() => {
                         Some(Shortcut::OpenPreferences)
+                    }
+                    (Key::Character("k"), m) if m.control() && !m.alt() && !m.shift() => {
+                        Some(Shortcut::OpenConnectServer)
                     }
                     (Key::Character("?"), m) if m.control() && !m.alt() => {
                         Some(Shortcut::OpenShortcuts)
@@ -2195,6 +2321,129 @@ impl QuickFm {
             }
 
             Message::OpenTrash => self.navigate_location(Location::Trash),
+
+            Message::OpenRecent => self.navigate_location(Location::Recent),
+
+            Message::OpenStarred => self.navigate_location(Location::Starred),
+
+            Message::ToggleStarPath(path) => {
+                self.context_menu = None;
+                let now_starred = self.starred.toggle(path.clone());
+                let store = self.starred.clone();
+                let profile = self.profile.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _ = save_starred(profile.as_deref(), &store);
+                });
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                self.status_notice = Some(if now_starred {
+                    format!("Starred '{name}'")
+                } else {
+                    format!("Removed '{name}' from Starred")
+                });
+                if matches!(self.active_tab().location, Location::Starred) {
+                    let p = self.active_pane;
+                    let idx = self.panes[p].active_tab;
+                    return self.reload_tab(p, idx, true);
+                }
+                Task::none()
+            }
+
+            Message::RemoveRecentPath(path) => {
+                self.context_menu = None;
+                let target = path.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _ = remove_recent_file(&target);
+                });
+                if matches!(self.active_tab().location, Location::Recent) {
+                    self.active_tab_mut().entries.retain(|e| e.path != path);
+                    self.active_tab_mut().reset_display_cache();
+                    let vm = self.view_mode;
+                    self.panes[self.active_pane]
+                        .active_mut()
+                        .ensure_display_cached(&mut self.assets, vm);
+                }
+                self.status_notice = Some("Removed item from Recent Files".to_string());
+                Task::none()
+            }
+
+            Message::ClearRecentFiles => {
+                tokio::task::spawn_blocking(|| {
+                    let _ = clear_recent_files();
+                });
+                if matches!(self.active_tab().location, Location::Recent) {
+                    let tab = self.active_tab_mut();
+                    tab.entries.clear();
+                    tab.reset_display_cache();
+                    tab.selection.clear_all();
+                }
+                self.status_notice = Some("Cleared Recent Files history".to_string());
+                Task::none()
+            }
+
+            Message::OpenConnectServerModal => {
+                self.context_menu = None;
+                self.dropdown = None;
+                self.modal = Some(ActiveModal::ConnectServer(ConnectServerState::default()));
+                operation::focus(Id::new(MODAL_INPUT_ID))
+            }
+
+            Message::ConnectServerProtocol(proto) => {
+                if let Some(ActiveModal::ConnectServer(st)) = &mut self.modal {
+                    st.protocol = proto;
+                    st.error = None;
+                }
+                Task::none()
+            }
+
+            Message::ConnectServerField(field, val) => {
+                if let Some(ActiveModal::ConnectServer(st)) = &mut self.modal {
+                    match field {
+                        "host" => st.host = val,
+                        "port" => st.port = val,
+                        "path" => st.path = val,
+                        "user" => st.username = val,
+                        _ => {}
+                    }
+                    st.error = None;
+                }
+                Task::none()
+            }
+
+            Message::ConnectServerPickRecent(uri) => self.connect_to_server_uri(uri),
+
+            Message::ConnectServerSubmit => {
+                let uri = match &mut self.modal {
+                    Some(ActiveModal::ConnectServer(st)) => match st.build_uri() {
+                        Some(u) => u,
+                        None => {
+                            st.error = Some("Enter a server hostname or URI".to_string());
+                            return Task::none();
+                        }
+                    },
+                    _ => return Task::none(),
+                };
+                self.connect_to_server_uri(uri)
+            }
+
+            Message::ConnectServerMountFinished { uri, result } => match result {
+                Ok(()) => {
+                    self.modal = None;
+                    self.status_notice = Some(format!("Connected to {uri}"));
+                    self.navigate_location(Location::parse(&uri))
+                }
+                Err(err) => {
+                    if let Some(ActiveModal::ConnectServer(st)) = &mut self.modal {
+                        st.connecting = false;
+                        st.error = Some(err.clone());
+                    } else {
+                        self.status_notice = Some(format!("Connect failed: {err}"));
+                    }
+                    Task::none()
+                }
+            },
 
             Message::RestoreSelectedTrash => {
                 let ordered = self.active_tab().visible_paths();
@@ -3478,6 +3727,19 @@ impl QuickFm {
                     return Task::none();
                 }
                 let name = app.name.clone();
+                let mime_for_recent = self
+                    .active_tab()
+                    .entries
+                    .iter()
+                    .find(|e| e.path == targets[0])
+                    .map(|e| self.assets.guess_mime(e))
+                    .unwrap_or_else(|| "application/octet-stream".to_string());
+                let first_recent = targets[0].clone();
+                tokio::task::spawn_blocking(move || {
+                    if first_recent.is_file() {
+                        record_recent_file(&first_recent, &mime_for_recent);
+                    }
+                });
                 self.status_notice = Some(format!("Opening with {name}..."));
                 Task::perform(
                     async move {
@@ -4230,6 +4492,15 @@ impl QuickFm {
                     ActiveModal::FindFiles(form) => {
                         return self.start_find_files_tab(form);
                     }
+                    ActiveModal::ConnectServer(st) => {
+                        if let Some(uri) = st.build_uri() {
+                            return self.connect_to_server_uri(uri);
+                        }
+                        self.modal = Some(ActiveModal::ConnectServer(ConnectServerState {
+                            error: Some("Enter a server hostname or URI".to_string()),
+                            ..st
+                        }));
+                    }
                     ActiveModal::QuickLook { .. }
                     | ActiveModal::BulkRename(_)
                     | ActiveModal::Properties(_)
@@ -4904,6 +5175,7 @@ impl QuickFm {
             Shortcut::DeselectAll => self.update(Message::DeselectAll),
             Shortcut::OpenPreferences => self.update(Message::OpenPreferencesModal),
             Shortcut::OpenShortcuts => self.update(Message::OpenShortcutsModal),
+            Shortcut::OpenConnectServer => self.update(Message::OpenConnectServerModal),
             Shortcut::OpenSelected => self.update(Message::OpenSelected),
             Shortcut::MoveUp(extend) => {
                 let ordered = self.active_tab().visible_paths();
@@ -5449,6 +5721,9 @@ impl QuickFm {
             .map(|e| e.is_directory())
             .unwrap_or_else(|| path.is_dir());
         let no_access = entry_ref.is_some_and(|e| e.access == AccessLevel::NoAccess);
+        let entry_mime = entry_ref
+            .map(|e| self.assets.guess_mime(e))
+            .unwrap_or_else(|| "application/octet-stream".to_string());
 
         if is_dir {
             if no_access || directory_permission_denied(&path) {
@@ -5480,16 +5755,81 @@ impl QuickFm {
                 inner: PathBuf::new(),
             })
         } else {
+            let mime = entry_mime;
             self.status_notice = Some(format!("Opening {}...", path.display()));
             Task::perform(
                 async move {
-                    tokio::task::spawn_blocking(move || open::that(&path))
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())
+                    tokio::task::spawn_blocking(move || {
+                        let res = open::that(&path);
+                        if res.is_ok() {
+                            record_recent_file(&path, &mime);
+                        }
+                        res
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())
                 },
                 Message::OpenFileResult,
             )
+        }
+    }
+
+    fn connect_to_server_uri(&mut self, uri: String) -> Task<Message> {
+        let trimmed = uri.trim().to_string();
+        if trimmed.is_empty() {
+            return Task::none();
+        }
+        self.recent_servers.retain(|u| u != &trimmed);
+        self.recent_servers.insert(0, trimmed.clone());
+        self.recent_servers.truncate(12);
+        self.persist_session();
+
+        let loc = Location::parse(&trimmed);
+        match &loc {
+            Location::Remote { scheme, .. } if scheme != "sftp" => {
+                if let Some(ActiveModal::ConnectServer(st)) = &mut self.modal {
+                    st.connecting = true;
+                    st.error = None;
+                }
+                self.status_notice = Some(format!("Mounting {trimmed}..."));
+                let uri_cmd = trimmed.clone();
+                Task::perform(
+                    async move {
+                        let run = tokio::time::timeout(
+                            Duration::from_secs(15),
+                            tokio::process::Command::new("gio")
+                                .args(["mount", &uri_cmd])
+                                .output(),
+                        )
+                        .await;
+                        match run {
+                            Ok(Ok(out)) if out.status.success() => Ok(()),
+                            Ok(Ok(out)) => {
+                                let stderr =
+                                    String::from_utf8_lossy(&out.stderr).trim().to_string();
+                                if stderr.to_ascii_lowercase().contains("already mounted") {
+                                    Ok(())
+                                } else if stderr.is_empty() {
+                                    Err(format!("gio mount exited with {}", out.status))
+                                } else {
+                                    Err(stderr)
+                                }
+                            }
+                            Ok(Err(e)) => Err(format!("Cannot run 'gio mount': {e}")),
+                            Err(_) => Err("Connection timed out after 15s".to_string()),
+                        }
+                    },
+                    move |result| Message::ConnectServerMountFinished {
+                        uri: trimmed.clone(),
+                        result,
+                    },
+                )
+            }
+            _ => {
+                self.modal = None;
+                self.navigate_location(loc)
+            }
         }
     }
 
@@ -5755,27 +6095,87 @@ impl QuickFm {
             tab.error = None;
         }
 
-        let dir_task = Task::perform(
-            async move {
-                let router = VfsRouter::new();
-                router
-                    .list(
-                        &loc,
-                        ListOptions {
-                            show_hidden,
-                            show_backup,
-                        },
-                    )
+        let dir_task = match loc {
+            Location::Recent => Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(|| {
+                        let entries = load_recent_files(200)
+                            .into_iter()
+                            .filter_map(|r| {
+                                let mut entry = entry_from_path_sync(&r.path)?;
+                                if let Some(m) = r.mime_type {
+                                    entry.mime_type = Some(m);
+                                }
+                                if let Some(v) = r.visited {
+                                    entry.modified = Some(v);
+                                }
+                                Some(entry)
+                            })
+                            .collect();
+                        Ok(DirectoryListing {
+                            path: PathBuf::from("recent:///"),
+                            entries,
+                            hidden_count: 0,
+                        })
+                    })
                     .await
-                    .map_err(|err| err.to_string())
-            },
-            move |result| Message::DirectoryLoaded {
-                pane_idx,
-                tab_id,
-                request_id,
-                result,
-            },
-        );
+                    .map_err(|e| e.to_string())?
+                },
+                move |result| Message::DirectoryLoaded {
+                    pane_idx,
+                    tab_id,
+                    request_id,
+                    result,
+                },
+            ),
+            Location::Starred => {
+                let starred_paths = self.starred.paths.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let entries = starred_paths
+                                .iter()
+                                .filter_map(|p| entry_from_path_sync(p))
+                                .collect();
+                            Ok(DirectoryListing {
+                                path: PathBuf::from("starred:///"),
+                                entries,
+                                hidden_count: 0,
+                            })
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    },
+                    move |result| Message::DirectoryLoaded {
+                        pane_idx,
+                        tab_id,
+                        request_id,
+                        result,
+                    },
+                )
+            }
+            _ => Task::perform(
+                async move {
+                    let router = VfsRouter::new();
+                    router
+                        .list(
+                            &loc,
+                            ListOptions {
+                                show_hidden,
+                                show_backup,
+                            },
+                        )
+                        .await
+                        .map_err(|err| err.to_string())
+                },
+                move |result| Message::DirectoryLoaded {
+                    pane_idx,
+                    tab_id,
+                    request_id,
+                    result,
+                },
+            ),
+        };
 
         if show_git && let Some(path_for_git) = local_for_git {
             let git_task = Task::perform(query_git_status(path_for_git), move |status| {
@@ -5981,6 +6381,7 @@ impl QuickFm {
                 .collect(),
             secondary_active_tab: self.panes[1].active_tab,
             workspaces: self.workspaces.clone(),
+            recent_servers: self.recent_servers.clone(),
         };
         let prof = self.profile.clone();
         tokio::task::spawn_blocking(move || {

@@ -228,6 +228,8 @@ pub struct SessionState {
     pub secondary_active_tab: usize,
     #[serde(default)]
     pub workspaces: Vec<WorkspaceLayout>,
+    #[serde(default)]
+    pub recent_servers: Vec<String>,
 }
 
 /// Returns the XDG config directory for QuickFM, optionally scoped to a named profile.
@@ -511,6 +513,7 @@ mod tests {
                 panes: vec![],
                 active_pane: 0,
             }],
+            recent_servers: vec!["sftp://dev@example.com/srv".into()],
         };
 
         save_session_to(&path, &session).unwrap();

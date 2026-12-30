@@ -1,5 +1,6 @@
 use crate::app::{
-    ActiveDropdown, ActiveModal, ContextMenuState, Message, PendingConflict, QuickFm,
+    ActiveDropdown, ActiveModal, ConnectServerState, ContextMenuState, Message, PendingConflict,
+    QuickFm, ServerProtocol,
 };
 use crate::palette::{
     PaletteMode, view_find_files_modal, view_palette_overlay, view_quick_look_modal,
@@ -49,6 +50,7 @@ pub fn view_modal_overlay<'a>(
         ActiveModal::Duplicates(state) => return view_duplicates_modal(state),
         ActiveModal::Preferences(state) => return view_preferences_modal(app, state),
         ActiveModal::Shortcuts => return view_shortcuts_modal(),
+        ActiveModal::ConnectServer(state) => return view_connect_server_modal(app, state),
         _ => {}
     }
 
@@ -197,7 +199,8 @@ pub fn view_modal_overlay<'a>(
         | ActiveModal::DiskAnalyzer(_)
         | ActiveModal::Duplicates(_)
         | ActiveModal::Preferences(_)
-        | ActiveModal::Shortcuts => space().into(),
+        | ActiveModal::Shortcuts
+        | ActiveModal::ConnectServer(_) => space().into(),
     };
 
     let _ = templates;
@@ -337,7 +340,9 @@ fn view_conflict_dialog(conflict: &PendingConflict) -> Element<'_, Message> {
 pub fn view_context_menu<'a>(
     menu: &'a ContextMenuState,
     has_clipboard: bool,
-    in_search_tab: bool,
+    show_containing_folder: bool,
+    in_recent_view: bool,
+    target_is_starred: bool,
     target_is_bookmarked: bool,
     current_dir_is_bookmarked: bool,
     templates: &'a [FileTemplate],
@@ -415,13 +420,29 @@ pub fn view_context_menu<'a>(
             Some("Alt+Enter"),
             Message::OpenPropertiesModal,
         ));
-        if in_search_tab {
+        if show_containing_folder {
             items = items.push(menu_item(
                 "Open Containing Folder",
                 None,
                 Message::OpenContainingFolder(target.clone()),
             ));
         }
+        if in_recent_view {
+            items = items.push(menu_item(
+                "Remove from Recent",
+                None,
+                Message::RemoveRecentPath(target.clone()),
+            ));
+        }
+        items = items.push(menu_item(
+            if target_is_starred {
+                "Remove from Starred"
+            } else {
+                "Add to Starred"
+            },
+            None,
+            Message::ToggleStarPath(target.clone()),
+        ));
         if menu.target_is_dir {
             items = items.push(menu_item(
                 "Open in New Tab",
@@ -887,6 +908,13 @@ pub fn view_dropdown_overlay<'a>(
                 Message::OpenDuplicatesModal,
             ));
             list = list.push(menu_item("Go Home", None, Message::GoHome));
+            list = list.push(menu_item("Recent Files", None, Message::OpenRecent));
+            list = list.push(menu_item("Starred Files", None, Message::OpenStarred));
+            list = list.push(menu_item(
+                "Connect to Server...",
+                Some("Ctrl+K"),
+                Message::OpenConnectServerModal,
+            ));
             list = list.push(menu_item(
                 "Saved Workspaces...",
                 None,
@@ -988,4 +1016,149 @@ pub fn view_dropdown_overlay<'a>(
 
 pub fn clamped_point(pt: Point) -> Point {
     Point::new(pt.x.max(0.0), pt.y.max(0.0))
+}
+
+fn view_connect_server_modal<'a>(
+    app: &'a QuickFm,
+    state: &'a ConnectServerState,
+) -> Element<'a, Message> {
+    let proto_row = row![
+        proto_chip(ServerProtocol::Sftp, state.protocol),
+        proto_chip(ServerProtocol::Smb, state.protocol),
+        proto_chip(ServerProtocol::Dav, state.protocol),
+        proto_chip(ServerProtocol::Davs, state.protocol),
+    ]
+    .spacing(6);
+
+    let preview = state
+        .build_uri()
+        .unwrap_or_else(|| format!("{}://<host>{}", state.protocol.scheme(), state.path));
+
+    let mut form = column![
+        row![
+            icon(UiIcon::Server, 18.0, IconTone::Accent),
+            text("Connect to Server").size(16),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        rule::horizontal(1).style(ui_theme::hairline_rule),
+        proto_row,
+        row![
+            text("Host / URI:").size(12).width(Length::Fixed(86.0)),
+            text_input("example.com or full sftp:// / smb:// URI", &state.host)
+                .id(Id::new(MODAL_INPUT_ID))
+                .on_input(|v| Message::ConnectServerField("host", v))
+                .on_submit(Message::ConnectServerSubmit)
+                .style(ui_theme::pill_input)
+                .padding([6, 10])
+                .size(12.5)
+                .width(Length::FillPortion(3)),
+            text("Port:").size(12),
+            text_input(state.protocol.default_port(), &state.port)
+                .on_input(|v| Message::ConnectServerField("port", v))
+                .on_submit(Message::ConnectServerSubmit)
+                .style(ui_theme::pill_input)
+                .padding([6, 8])
+                .size(12.5)
+                .width(Length::Fixed(64.0)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        row![
+            text("Username:").size(12).width(Length::Fixed(86.0)),
+            text_input(
+                "optional (uses ~/.ssh/config or system user)",
+                &state.username
+            )
+            .on_input(|v| Message::ConnectServerField("user", v))
+            .on_submit(Message::ConnectServerSubmit)
+            .style(ui_theme::pill_input)
+            .padding([6, 10])
+            .size(12.5)
+            .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        row![
+            text("Remote Path:").size(12).width(Length::Fixed(86.0)),
+            text_input("/ or /share/folder", &state.path)
+                .on_input(|v| Message::ConnectServerField("path", v))
+                .on_submit(Message::ConnectServerSubmit)
+                .style(ui_theme::pill_input)
+                .padding([6, 10])
+                .size(12.5)
+                .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        container(text(preview).size(11.5).style(|t: &Theme| text::Style {
+            color: Some(UiPalette::from_theme(t).text_secondary),
+        }))
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(ui_theme::breadcrumb_bar),
+    ]
+    .spacing(10);
+
+    if let Some(err) = &state.error {
+        form = form.push(text(err).size(12).style(|t: &Theme| text::Style {
+            color: Some(UiPalette::from_theme(t).danger),
+        }));
+    }
+
+    if !app.recent_servers.is_empty() {
+        form = form
+            .push(rule::horizontal(1).style(ui_theme::hairline_rule))
+            .push(section_heading("RECENT SERVERS"));
+        let mut recents = column![].spacing(3);
+        for uri in app.recent_servers.iter().take(6) {
+            recents = recents.push(menu_item(
+                uri,
+                None,
+                Message::ConnectServerPickRecent(uri.clone()),
+            ));
+        }
+        form = form.push(recents);
+    }
+
+    let connect_label = if state.connecting {
+        "Connecting..."
+    } else {
+        "Connect"
+    };
+    form = form.push(
+        row![
+            space::horizontal(),
+            button(text("Cancel").size(12.5))
+                .padding([6, 14])
+                .style(ui_theme::secondary_cta_btn)
+                .on_press(Message::DismissModal),
+            button(text(connect_label).size(12.5))
+                .padding([6, 16])
+                .style(ui_theme::primary_cta_btn)
+                .on_press_maybe((!state.connecting).then_some(Message::ConnectServerSubmit)),
+        ]
+        .spacing(8),
+    );
+
+    let scrim = container(modal_card(form.into(), 540.0))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
+            ..Default::default()
+        });
+
+    opaque(mouse_area(scrim).on_press(Message::DismissModal))
+}
+
+fn proto_chip<'a>(proto: ServerProtocol, active: ServerProtocol) -> Element<'a, Message> {
+    let is_active = proto == active;
+    button(text(proto.label()).size(11.5))
+        .padding([5, 10])
+        .style(move |t, s| ui_theme::seg_btn(t, s, is_active))
+        .on_press(Message::ConnectServerProtocol(proto))
+        .into()
 }

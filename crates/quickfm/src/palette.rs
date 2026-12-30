@@ -205,6 +205,21 @@ pub fn build_palette_entries(app: &QuickFm, mode: PaletteMode, query: &str) -> V
                 ),
                 cmd("VFS: Open Trash (trash:///)", "", Message::OpenTrash),
                 cmd(
+                    "VFS: Open Recent Files (recent:///)",
+                    "",
+                    Message::OpenRecent,
+                ),
+                cmd(
+                    "VFS: Open Starred Files (starred:///)",
+                    "",
+                    Message::OpenStarred,
+                ),
+                cmd(
+                    "Network: Connect to Server...",
+                    "Ctrl+K",
+                    Message::OpenConnectServerModal,
+                ),
+                cmd(
                     "Archive: Compress Selected to .zip",
                     "",
                     Message::CompressSelected(quickfm_vfs::ArchiveFormat::Zip),

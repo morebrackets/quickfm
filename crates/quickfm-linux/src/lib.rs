@@ -6,6 +6,7 @@ pub mod icons;
 pub mod mime;
 pub mod portal;
 pub mod portal_chooser;
+pub mod recent;
 pub mod udisks;
 
 pub use actions::{
@@ -32,6 +33,11 @@ pub use portal_chooser::{
     ChooserFilter, ChooserMode, ChooserRequest, ChooserResponse, decode_portal_byte_path,
     load_chooser_request, load_chooser_response, run_file_chooser_portal_daemon,
     save_chooser_request, save_chooser_response,
+};
+pub use recent::{
+    RecentFileEntry, clear_recent_files, load_recent_files, load_recent_files_from,
+    parse_recently_used_xbel, recently_used_path, record_recent_file, record_recent_file_in,
+    remove_recent_file, remove_recent_file_in,
 };
 pub use udisks::{
     VolumeDevice, discover_network_and_fstab_volumes, eject_drive, filesystem_space,

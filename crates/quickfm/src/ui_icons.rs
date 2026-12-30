@@ -23,6 +23,8 @@ pub enum UiIcon {
     Usb,
     Trash,
     Star,
+    Clock,
+    Server,
     Eject,
     Search,
     Close,
@@ -201,6 +203,12 @@ fn cached_handle(kind: UiIcon) -> svg::Handle {
         ),
         UiIcon::Folder => icon_slot!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>"##
+        ),
+        UiIcon::Clock => icon_slot!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><polyline points="12 7.5 12 12 15.2 14"/></svg>"##
+        ),
+        UiIcon::Server => icon_slot!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><circle cx="7" cy="7" r="0.9" fill="#ffffff"/><circle cx="7" cy="17" r="0.9" fill="#ffffff"/></svg>"##
         ),
     }
 }

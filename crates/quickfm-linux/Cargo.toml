@@ -7,6 +7,7 @@ repository.workspace = true
 description = "Linux desktop integration for QuickFM (XDG MIME, icons, .desktop, bookmarks, UDisks2, D-Bus)"
 
 [dependencies]
+chrono.workspace = true
 dirs.workspace = true
 quickfm-core = { path = "../quickfm-core" }
 serde.workspace = true

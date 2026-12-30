@@ -175,10 +175,18 @@ impl QuickFm {
                 .bookmarks
                 .iter()
                 .any(|b| b.path == active_tab.current_dir());
+            let target_is_starred = menu
+                .target
+                .as_deref()
+                .is_some_and(|t| self.starred.is_starred(t));
+            let in_recent = matches!(active_tab.location, Location::Recent);
+            let in_starred = matches!(active_tab.location, Location::Starred);
             layers = layers.push(view_context_menu(
                 menu,
                 self.clipboard.is_some(),
-                active_tab.search_tab.is_some(),
+                active_tab.search_tab.is_some() || in_recent || in_starred,
+                in_recent,
+                target_is_starred,
                 target_is_bookmarked,
                 current_dir_is_bookmarked,
                 &self.templates,
@@ -740,6 +748,52 @@ fn view_sidebar<'a>(app: &'a QuickFm, tab: &'a Tab) -> Element<'a, Message> {
                 }
 
                 items = items.push(sidebar_heading("PLACES"));
+                let recent_active = matches!(tab.location, Location::Recent);
+                items = items.push(
+                    button(
+                        row![
+                            icon(
+                                UiIcon::Clock,
+                                15.0,
+                                if recent_active {
+                                    IconTone::Accent
+                                } else {
+                                    IconTone::Secondary
+                                },
+                            ),
+                            text("Recent").size(12.5),
+                        ]
+                        .spacing(9)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 10])
+                    .style(move |t, s| ui_theme::sidebar_row_btn(t, s, recent_active))
+                    .on_press(Message::OpenRecent),
+                );
+                let starred_active = matches!(tab.location, Location::Starred);
+                items = items.push(
+                    button(
+                        row![
+                            icon(
+                                UiIcon::Star,
+                                15.0,
+                                if starred_active {
+                                    IconTone::Accent
+                                } else {
+                                    IconTone::Custom(Color::from_rgb8(230, 179, 64))
+                                },
+                            ),
+                            text("Starred").size(12.5),
+                        ]
+                        .spacing(9)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 10])
+                    .style(move |t, s| ui_theme::sidebar_row_btn(t, s, starred_active))
+                    .on_press(Message::OpenStarred),
+                );
                 for place in &app.places {
                     items = items.push(view_place_button(
                         place,
@@ -871,6 +925,21 @@ fn view_sidebar<'a>(app: &'a QuickFm, tab: &'a Tab) -> Element<'a, Message> {
                         items = items.push(view_volume_device(volume, active, &app.prefetcher));
                     }
                 }
+
+                items = items.push(space().height(10)).push(
+                    button(
+                        row![
+                            icon(UiIcon::Server, 14.5, IconTone::Secondary),
+                            text("Connect to Server...").size(12.5),
+                        ]
+                        .spacing(9)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 10])
+                    .style(|t, s| ui_theme::sidebar_row_btn(t, s, false))
+                    .on_press(Message::OpenConnectServerModal),
+                );
 
                 scrollable(items.padding([4, 2]))
                     .direction(scrollable::Direction::Vertical(
@@ -1263,7 +1332,54 @@ fn view_file_pane<'a>(app: &'a QuickFm, pane_idx: usize, tab: &'a Tab) -> Elemen
 
     let mut pane_col = column![].width(Length::Fill).height(Length::Fill);
 
-    if matches!(tab.location, Location::Trash) {
+    if matches!(tab.location, Location::Recent) {
+        pane_col = pane_col
+            .push(
+                container(
+                    row![
+                        icon(UiIcon::Clock, 15.0, IconTone::Accent),
+                        text("Recent Files").size(13),
+                        space::horizontal(),
+                        button(text("Clear Recent").size(12))
+                            .padding([5, 12])
+                            .style(ui_theme::secondary_cta_btn)
+                            .on_press(Message::ClearRecentFiles),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([8, 14])
+                .width(Length::Fill)
+                .style(ui_theme::tab_strip_surface),
+            )
+            .push(rule::horizontal(1).style(ui_theme::hairline_rule));
+    } else if matches!(tab.location, Location::Starred) {
+        pane_col = pane_col
+            .push(
+                container(
+                    row![
+                        icon(
+                            UiIcon::Star,
+                            15.0,
+                            IconTone::Custom(Color::from_rgb8(230, 179, 64))
+                        ),
+                        text("Starred Files").size(13),
+                        space::horizontal(),
+                        text("Right-click any file or folder to star or unstar")
+                            .size(11.5)
+                            .style(|t: &Theme| text::Style {
+                                color: Some(UiPalette::from_theme(t).text_muted),
+                            }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([8, 14])
+                .width(Length::Fill)
+                .style(ui_theme::tab_strip_surface),
+            )
+            .push(rule::horizontal(1).style(ui_theme::hairline_rule));
+    } else if matches!(tab.location, Location::Trash) {
         pane_col = pane_col
             .push(
                 container(
@@ -1554,13 +1670,15 @@ fn view_entry_row<'a>(
             .as_ref()
             .and_then(|g| g.files.get(&entry.path))
             .map(|s| s.badge());
+        let is_starred = app.starred.is_starred(&entry.path);
 
-        if !is_cut && !is_dimmed && tab.search_tab.is_none() && git_badge.is_none() {
+        if !is_cut && !is_dimmed && !is_starred && tab.search_tab.is_none() && git_badge.is_none() {
             text(&entry.name).size(font_px).into()
         } else {
+            let star_prefix = if is_starred { "★ " } else { "" };
             let badge_suffix = git_badge.map(|b| format!("  {b}")).unwrap_or_default();
             let display = if is_cut {
-                format!("{}  [cut]", entry.name)
+                format!("{star_prefix}{}  [cut]", entry.name)
             } else if let Some(st) = &tab.search_tab {
                 let rel = entry
                     .path
@@ -1568,12 +1686,12 @@ fn view_entry_row<'a>(
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|_| entry.path.display().to_string());
                 if let Some((line_no, snippet)) = st.matched_lines.get(&entry.path) {
-                    format!("{rel}  (L{line_no}: {snippet})")
+                    format!("{star_prefix}{rel}  (L{line_no}: {snippet})")
                 } else {
-                    rel
+                    format!("{star_prefix}{rel}")
                 }
             } else {
-                format!("{}{badge_suffix}", entry.name)
+                format!("{star_prefix}{}{badge_suffix}", entry.name)
             };
             text(display)
                 .size(font_px)

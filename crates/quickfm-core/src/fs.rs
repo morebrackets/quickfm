@@ -158,6 +158,68 @@ pub fn list_directory_sync_filtered(
     })
 }
 
+/// Builds a `FileEntry` directly from a standalone filesystem path (used by Recent/Starred views).
+pub fn entry_from_path_sync(path: &Path) -> Option<FileEntry> {
+    let sym_meta = std::fs::symlink_metadata(path).ok()?;
+    let is_symlink = sym_meta.file_type().is_symlink();
+    let symlink_target = if is_symlink {
+        std::fs::read_link(path).ok()
+    } else {
+        None
+    };
+    let target_meta = if is_symlink {
+        std::fs::metadata(path).ok()
+    } else {
+        None
+    };
+    let effective_meta = target_meta.as_ref().unwrap_or(&sym_meta);
+
+    let (kind, is_dir_target) = if is_symlink {
+        (
+            EntryKind::Symlink,
+            target_meta.as_ref().is_some_and(|m| m.is_dir()),
+        )
+    } else if sym_meta.is_dir() {
+        (EntryKind::Directory, true)
+    } else if sym_meta.is_file() {
+        (EntryKind::File, false)
+    } else {
+        (EntryKind::Other, false)
+    };
+
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| path.display().to_string());
+    let is_hidden = is_hidden_name(&name);
+    let is_backup = name.ends_with('~');
+    let size = effective_meta.len();
+    let modified = effective_meta.modified().ok();
+    let (mode, owner) = extract_unix_meta(Some(effective_meta));
+    let access = classify_metadata_access(
+        Some(effective_meta),
+        kind == EntryKind::Directory || is_dir_target,
+    );
+
+    Some(FileEntry {
+        name,
+        path: path.to_path_buf(),
+        kind,
+        is_dir_target,
+        size,
+        modified,
+        is_hidden,
+        is_backup,
+        is_symlink,
+        symlink_target,
+        mode,
+        owner,
+        mime_type: None,
+        access,
+    })
+}
+
 fn extract_unix_meta(meta: Option<&std::fs::Metadata>) -> (Option<u32>, Option<String>) {
     #[cfg(unix)]
     {

@@ -10,6 +10,8 @@ pub enum Location {
         inner: PathBuf,
     },
     Trash,
+    Recent,
+    Starred,
     Remote {
         scheme: String,
         authority: String,
@@ -28,6 +30,12 @@ impl Location {
         let lower = trimmed.to_ascii_lowercase();
         if lower == "trash:" || lower.starts_with("trash://") {
             return Self::Trash;
+        }
+        if lower == "recent:" || lower.starts_with("recent://") {
+            return Self::Recent;
+        }
+        if lower == "starred:" || lower.starts_with("starred://") {
+            return Self::Starred;
         }
 
         if lower.starts_with("file://")
@@ -84,6 +92,8 @@ impl Location {
                 }
             }
             Self::Trash => "trash:///".to_string(),
+            Self::Recent => "recent:///".to_string(),
+            Self::Starred => "starred:///".to_string(),
             Self::Remote {
                 scheme,
                 authority,
@@ -126,6 +136,8 @@ impl Location {
                 }
             }
             Self::Trash => "Trash".to_string(),
+            Self::Recent => "Recent".to_string(),
+            Self::Starred => "Starred".to_string(),
             Self::Remote {
                 scheme,
                 authority,
@@ -156,7 +168,7 @@ impl Location {
                     })
                 }
             }
-            Self::Trash => None,
+            Self::Trash | Self::Recent | Self::Starred => None,
             Self::Remote {
                 scheme,
                 authority,
@@ -201,6 +213,10 @@ mod tests {
         assert_eq!(Location::parse("trash:"), Location::Trash);
         assert_eq!(Location::parse("TRASH:///"), Location::Trash);
         assert_eq!(Location::Trash.to_uri(), "trash:///");
+        assert_eq!(Location::parse("recent:///"), Location::Recent);
+        assert_eq!(Location::Recent.to_uri(), "recent:///");
+        assert_eq!(Location::parse("starred:///"), Location::Starred);
+        assert_eq!(Location::Starred.to_uri(), "starred:///");
         assert_eq!(
             Location::parse("file:///tmp/my%20folder"),
             Location::Local(PathBuf::from("/tmp/my folder"))

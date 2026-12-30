@@ -12,6 +12,7 @@ pub mod places;
 pub mod platform;
 pub mod properties;
 pub mod selection;
+pub mod starred;
 pub mod undo;
 pub mod vim;
 pub mod watcher;
@@ -42,9 +43,9 @@ pub use error::CoreError;
 pub use fs::{
     DirectoryListing, classify_metadata_access, classify_unix_access, complete_path_prefix,
     create_directory, create_empty_file, create_from_template, create_symlink, delete_entry,
-    expand_user_path, filename_stem_range, list_directory, list_directory_filtered,
-    list_directory_sync, list_directory_sync_filtered, nearest_existing_ancestor, rename_entry,
-    unique_auto_rename_path, validate_entry_name,
+    entry_from_path_sync, expand_user_path, filename_stem_range, list_directory,
+    list_directory_filtered, list_directory_sync, list_directory_sync_filtered,
+    nearest_existing_ancestor, rename_entry, unique_auto_rename_path, validate_entry_name,
 };
 pub use git::{GitFileStatus, GitRepoStatus, find_git_root, parse_porcelain_z, query_git_status};
 pub use history::NavigationHistory;
@@ -62,6 +63,9 @@ pub use properties::{
     compute_recursive_stats_sync, parse_octal_mode,
 };
 pub use selection::{SelectionState, glob_match};
+pub use starred::{
+    StarredStore, load_starred, load_starred_from, save_starred, save_starred_to, starred_path,
+};
 pub use undo::{
     UndoAction, UndoJournal, execute_redo, execute_redo_sync, execute_undo, execute_undo_sync,
 };

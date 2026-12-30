@@ -306,6 +306,7 @@ pub fn view_shortcuts_modal() -> Element<'static, Message> {
                     "Close tab / Open folder in new tab",
                 ),
                 ("Ctrl+D", "Toggle bookmark for current folder"),
+                ("Ctrl+K", "Connect to remote server (SFTP/SMB/WebDAV)"),
             ],
         ),
         (

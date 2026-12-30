@@ -72,7 +72,9 @@ impl VfsRouter {
 
     fn provider_for(&self, loc: &Location) -> &dyn VfsProvider {
         match loc {
-            Location::Local(_) | Location::Search { .. } => &self.local,
+            Location::Local(_) | Location::Search { .. } | Location::Recent | Location::Starred => {
+                &self.local
+            }
             Location::Archive { .. } => &self.archive,
             Location::Trash => &self.trash,
             Location::Remote { scheme, .. } if scheme == "sftp" => &self.sftp,
