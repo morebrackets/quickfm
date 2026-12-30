@@ -91,6 +91,20 @@ pub fn is_image_path(path: &Path) -> bool {
     )
 }
 
+/// Returns true for images, videos, and PDFs eligible for XDG thumbnail generation.
+pub fn is_thumbnailable_path(path: &Path) -> bool {
+    if is_image_path(path) {
+        return true;
+    }
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" | "ogv" | "flv" | "wmv" | "ts" | "pdf"
+    )
+}
+
 pub fn is_archive_path(path: &Path) -> bool {
     let lower = path
         .file_name()

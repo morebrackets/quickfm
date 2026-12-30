@@ -39,7 +39,7 @@ use quickfm_core::{
 use quickfm_linux::{
     Bookmark, ChooserMode, ChooserRequest, ChooserResponse, CustomAction, DesktopApp,
     FileManager1Request, PortalAppearance, VolumeDevice, apps_for_mime, clear_recent_files,
-    default_app_for_mime, discover_desktop_apps, eject_drive, is_image_path,
+    default_app_for_mime, discover_desktop_apps, eject_drive, is_thumbnailable_path,
     is_ubuntu_dock_mount_path, launch_desktop_app, list_network_and_fstab_volumes_sync,
     list_volumes, load_custom_actions, load_gtk_bookmarks, load_recent_files, matching_actions,
     mount_volume, query_portal_appearance, record_recent_file, remove_recent_file, rename_bookmark,
@@ -160,6 +160,16 @@ pub enum Message {
     TogglePreviewPane,
     OpenQuickLook,
     QuickLookZoom(f32),
+    QuickLookStep(i32),
+    QuickLookOpen,
+    QuickLookRename,
+    QuickLookTrash,
+    OpenWithDialog(PathBuf),
+    OpenWithQueryChanged(String),
+    OpenWithToggleDefault(bool),
+    OpenWithCustomCmdChanged(String),
+    OpenWithLaunchApp(DesktopApp),
+    OpenWithLaunchCustom,
     PreviewLoaded {
         request_id: u64,
         result: Result<QuickLookPreview, String>,
@@ -416,6 +426,8 @@ pub enum Shortcut {
     OpenSelected,
     MoveUp(bool),
     MoveDown(bool),
+    ArrowLeftKey,
+    ArrowRightKey,
     PageUp(bool),
     PageDown(bool),
     Home(bool),
@@ -565,6 +577,15 @@ impl ConnectServerState {
 }
 
 #[derive(Debug, Clone)]
+pub struct OpenWithModalState {
+    pub target: PathBuf,
+    pub mime_type: String,
+    pub query: String,
+    pub set_as_default: bool,
+    pub custom_cmd: String,
+}
+
+#[derive(Debug, Clone)]
 pub enum ActiveModal {
     CreateDir {
         name: String,
@@ -593,6 +614,7 @@ pub enum ActiveModal {
     Preferences(PreferencesModalState),
     Shortcuts,
     ConnectServer(ConnectServerState),
+    OpenWith(OpenWithModalState),
     Palette {
         mode: PaletteMode,
         query: String,
@@ -875,7 +897,9 @@ impl Tab {
         }
         self.visible_indices.iter().any(|&i| {
             self.entries.get(i).is_some_and(|e| {
-                !e.is_directory() && is_image_path(&e.path) && assets.needs_thumbnail(&e.path)
+                !e.is_directory()
+                    && is_thumbnailable_path(&e.path)
+                    && assets.needs_thumbnail(&e.path)
             })
         })
     }
@@ -1627,6 +1651,12 @@ impl QuickFm {
                     (Key::Named(Named::ArrowDown), m) if !m.alt() && !m.control() && ignored => {
                         Some(Shortcut::MoveDown(m.shift()))
                     }
+                    (Key::Named(Named::ArrowLeft), m) if m.is_empty() && ignored => {
+                        Some(Shortcut::ArrowLeftKey)
+                    }
+                    (Key::Named(Named::ArrowRight), m) if m.is_empty() && ignored => {
+                        Some(Shortcut::ArrowRightKey)
+                    }
                     (Key::Named(Named::PageUp), m) if !m.alt() && !m.control() && ignored => {
                         Some(Shortcut::PageUp(m.shift()))
                     }
@@ -1893,6 +1923,143 @@ impl QuickFm {
                     *zoom = (*zoom + delta).clamp(0.25, 4.0);
                 }
                 Task::none()
+            }
+
+            Message::QuickLookStep(delta) => {
+                let ordered = self.active_tab().visible_paths();
+                if ordered.is_empty() {
+                    return Task::none();
+                }
+                if delta < 0 {
+                    self.active_tab_mut()
+                        .selection
+                        .move_cursor(-1, &ordered, false);
+                } else {
+                    self.active_tab_mut()
+                        .selection
+                        .move_cursor(1, &ordered, false);
+                }
+                if let Some(ActiveModal::QuickLook { zoom }) = &mut self.modal {
+                    *zoom = 1.0;
+                }
+                self.request_preview_for_selected()
+            }
+
+            Message::QuickLookOpen => {
+                self.modal = None;
+                self.update(Message::OpenSelected)
+            }
+
+            Message::QuickLookRename => {
+                self.modal = None;
+                self.update(Message::StartInlineRename)
+            }
+
+            Message::QuickLookTrash => {
+                self.modal = None;
+                self.update(Message::TrashSelected)
+            }
+
+            Message::OpenWithDialog(target) => {
+                self.context_menu = None;
+                let mime_type = self
+                    .active_tab()
+                    .entries
+                    .iter()
+                    .find(|e| e.path == target)
+                    .map(|e| self.assets.guess_mime(e))
+                    .unwrap_or_else(|| "application/octet-stream".to_string());
+                self.modal = Some(ActiveModal::OpenWith(OpenWithModalState {
+                    target,
+                    mime_type,
+                    query: String::new(),
+                    set_as_default: false,
+                    custom_cmd: String::new(),
+                }));
+                operation::focus(Id::new(MODAL_INPUT_ID))
+            }
+
+            Message::OpenWithQueryChanged(q) => {
+                if let Some(ActiveModal::OpenWith(st)) = &mut self.modal {
+                    st.query = q;
+                }
+                Task::none()
+            }
+
+            Message::OpenWithToggleDefault(v) => {
+                if let Some(ActiveModal::OpenWith(st)) = &mut self.modal {
+                    st.set_as_default = v;
+                }
+                Task::none()
+            }
+
+            Message::OpenWithCustomCmdChanged(cmd) => {
+                if let Some(ActiveModal::OpenWith(st)) = &mut self.modal {
+                    st.custom_cmd = cmd;
+                }
+                Task::none()
+            }
+
+            Message::OpenWithLaunchApp(app) => {
+                let Some(ActiveModal::OpenWith(st)) = self.modal.take() else {
+                    return Task::none();
+                };
+                if st.set_as_default {
+                    let _ = set_default_app_for_mime(&st.mime_type, &app.id);
+                }
+                let target = st.target;
+                let mime = st.mime_type;
+                let name = app.name.clone();
+                self.status_notice = Some(format!("Opening with {name}..."));
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let res = launch_desktop_app(&app, std::slice::from_ref(&target));
+                            if res.is_ok() && target.is_file() {
+                                record_recent_file(&target, &mime);
+                            }
+                            res
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    },
+                    Message::OpenFileResult,
+                )
+            }
+
+            Message::OpenWithLaunchCustom => {
+                let Some(ActiveModal::OpenWith(st)) = self.modal.take() else {
+                    return Task::none();
+                };
+                let cmd_str = st.custom_cmd.trim().to_string();
+                if cmd_str.is_empty() {
+                    return Task::none();
+                }
+                let target = st.target;
+                let mime = st.mime_type;
+                self.status_notice = Some(format!("Launching '{cmd_str}'..."));
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let mut parts = cmd_str.split_whitespace();
+                            let prog = parts.next().ok_or_else(|| "Empty command".to_string())?;
+                            let mut cmd = std::process::Command::new(prog);
+                            for a in parts {
+                                cmd.arg(a);
+                            }
+                            cmd.arg(&target);
+                            cmd.spawn()
+                                .map_err(|e| format!("Failed to launch {prog}: {e}"))?;
+                            if target.is_file() {
+                                record_recent_file(&target, &mime);
+                            }
+                            Ok(())
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    },
+                    Message::OpenFileResult,
+                )
             }
 
             Message::PreviewLoaded { request_id, result } => {
@@ -3334,6 +3501,7 @@ impl QuickFm {
             Message::ToggleColumn(col) => {
                 match col {
                     "type" => self.config.show_type_column = !self.config.show_type_column,
+                    "created" => self.config.show_created_column = !self.config.show_created_column,
                     "perms" => {
                         self.config.show_permissions_column = !self.config.show_permissions_column
                     }
@@ -4507,7 +4675,8 @@ impl QuickFm {
                     | ActiveModal::DiskAnalyzer(_)
                     | ActiveModal::Duplicates(_)
                     | ActiveModal::Preferences(_)
-                    | ActiveModal::Shortcuts => {}
+                    | ActiveModal::Shortcuts
+                    | ActiveModal::OpenWith(_) => {}
                     ActiveModal::Conflict(c) => {
                         self.modal = Some(ActiveModal::Conflict(c));
                     }
@@ -5099,6 +5268,15 @@ impl QuickFm {
         if matches!(self.modal, Some(ActiveModal::QuickLook { .. })) {
             return match shortcut {
                 Shortcut::QuickLook => self.update(Message::DismissModal),
+                Shortcut::ArrowLeftKey | Shortcut::MoveUp(_) => {
+                    self.update(Message::QuickLookStep(-1))
+                }
+                Shortcut::ArrowRightKey | Shortcut::MoveDown(_) => {
+                    self.update(Message::QuickLookStep(1))
+                }
+                Shortcut::OpenSelected => self.update(Message::QuickLookOpen),
+                Shortcut::Rename => self.update(Message::QuickLookRename),
+                Shortcut::Trash => self.update(Message::QuickLookTrash),
                 _ => Task::none(),
             };
         }
@@ -5238,7 +5416,11 @@ impl QuickFm {
             Shortcut::QuickLook => self.update(Message::OpenQuickLook),
             Shortcut::Properties => self.update(Message::OpenPropertiesModal),
             Shortcut::ToggleTerminalDrawer => self.update(Message::ToggleTerminalDrawer),
-            Shortcut::Escape | Shortcut::FocusLocation | Shortcut::TabKey => Task::none(),
+            Shortcut::Escape
+            | Shortcut::FocusLocation
+            | Shortcut::TabKey
+            | Shortcut::ArrowLeftKey
+            | Shortcut::ArrowRightKey => Task::none(),
         }
     }
 
@@ -5368,19 +5550,19 @@ impl QuickFm {
         let mut candidates = Vec::new();
         for entry in &visible[range] {
             if !entry.is_directory()
-                && is_image_path(&entry.path)
+                && is_thumbnailable_path(&entry.path)
                 && self.assets.needs_thumbnail(&entry.path)
             {
                 candidates.push(entry.path.clone());
             }
         }
 
-        // For small/medium folders, warm the remaining off-screen images after the visible window
+        // For small/medium folders, warm the remaining off-screen media after the visible window
         // so scrolling is instant without waiting for scroll events.
         if candidates.is_empty() && visible.len() <= 200 {
             for entry in &visible {
                 if !entry.is_directory()
-                    && is_image_path(&entry.path)
+                    && is_thumbnailable_path(&entry.path)
                     && self.assets.needs_thumbnail(&entry.path)
                 {
                     candidates.push(entry.path.clone());
@@ -5611,6 +5793,7 @@ impl QuickFm {
         let symlink_target = entry_ref
             .and_then(|e| e.symlink_target.clone())
             .or_else(|| std::fs::read_link(&first).ok());
+        let created = entry_ref.and_then(|e| e.created);
         let mode = entry_ref.and_then(|e| e.mode).unwrap_or(0o644);
         let default_app_id = default_app_for_mime(&mime_type);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -5622,6 +5805,7 @@ impl QuickFm {
             active_tab: PropertiesTab::General,
             mime_type,
             symlink_target,
+            created,
             is_dir,
             stats: None,
             stats_loading: true,

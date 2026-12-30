@@ -62,6 +62,7 @@ impl VfsProvider for LocalProvider {
                 is_dir_target: is_dir,
                 size: eff.len(),
                 modified: eff.modified().ok(),
+                created: eff.created().ok(),
                 is_symlink,
                 symlink_target,
                 mode: None,

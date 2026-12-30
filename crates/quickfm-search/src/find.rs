@@ -218,6 +218,7 @@ pub fn search_files_sync(
                 is_dir_target: is_dir,
                 size,
                 modified,
+                created: meta.created().ok(),
                 is_hidden: file_name.starts_with('.'),
                 is_backup: file_name.ends_with('~'),
                 is_symlink: meta.file_type().is_symlink(),

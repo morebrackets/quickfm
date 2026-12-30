@@ -312,6 +312,7 @@ impl VfsProvider for SftpProvider {
                 is_dir_target: is_dir,
                 size: meta.size.unwrap_or(0),
                 modified,
+                created: None,
                 is_hidden,
                 is_backup,
                 is_symlink,
@@ -366,6 +367,7 @@ impl VfsProvider for SftpProvider {
             modified: meta
                 .mtime
                 .map(|s| UNIX_EPOCH + Duration::from_secs(s as u64)),
+            created: None,
             is_symlink: meta.is_symlink(),
             symlink_target: None,
             mode: meta.permissions,

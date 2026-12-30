@@ -27,7 +27,7 @@ pub use dbus_fm1::{
     unstick_ubuntu_dock_mounts_async, unstick_ubuntu_dock_trash_async,
 };
 pub use icons::{IconResolver, ResolvedIcon, detect_icon_theme};
-pub use mime::{MimeDatabase, is_archive_path, is_image_path};
+pub use mime::{MimeDatabase, is_archive_path, is_image_path, is_thumbnailable_path};
 pub use portal::{PortalAppearance, query_portal_appearance};
 pub use portal_chooser::{
     ChooserFilter, ChooserMode, ChooserRequest, ChooserResponse, decode_portal_byte_path,

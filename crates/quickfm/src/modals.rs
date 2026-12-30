@@ -1,6 +1,6 @@
 use crate::app::{
-    ActiveDropdown, ActiveModal, ConnectServerState, ContextMenuState, Message, PendingConflict,
-    QuickFm, ServerProtocol,
+    ActiveDropdown, ActiveModal, ConnectServerState, ContextMenuState, Message, OpenWithModalState,
+    PendingConflict, QuickFm, ServerProtocol,
 };
 use crate::palette::{
     PaletteMode, view_find_files_modal, view_palette_overlay, view_quick_look_modal,
@@ -13,7 +13,8 @@ use crate::utilities::{view_disk_analyzer_modal, view_duplicates_modal};
 use chrono::{DateTime, Local};
 use humansize::{BINARY, format_size};
 use iced::widget::{
-    Id, button, checkbox, column, container, mouse_area, opaque, row, rule, space, text, text_input,
+    Id, button, checkbox, column, container, mouse_area, opaque, row, rule, scrollable, space,
+    text, text_input,
 };
 use iced::{Alignment, Background, Color, Element, Length, Padding, Point, Theme};
 use quickfm_core::{ConflictAction, FileTemplate, KeymapMode};
@@ -51,6 +52,7 @@ pub fn view_modal_overlay<'a>(
         ActiveModal::Preferences(state) => return view_preferences_modal(app, state),
         ActiveModal::Shortcuts => return view_shortcuts_modal(),
         ActiveModal::ConnectServer(state) => return view_connect_server_modal(app, state),
+        ActiveModal::OpenWith(state) => return view_open_with_modal(app, state),
         _ => {}
     }
 
@@ -200,7 +202,8 @@ pub fn view_modal_overlay<'a>(
         | ActiveModal::Duplicates(_)
         | ActiveModal::Preferences(_)
         | ActiveModal::Shortcuts
-        | ActiveModal::ConnectServer(_) => space().into(),
+        | ActiveModal::ConnectServer(_)
+        | ActiveModal::OpenWith(_) => space().into(),
     };
 
     let _ = templates;
@@ -458,15 +461,22 @@ pub fn view_context_menu<'a>(
                 None,
                 Message::ToggleBookmarkPath(target.clone()),
             ));
-        } else if !open_with_apps.is_empty() {
-            items = items.push(section_heading("OPEN WITH"));
-            for app in open_with_apps.iter().take(4) {
-                items = items.push(menu_item(
-                    &app.name,
-                    None,
-                    Message::OpenWithDesktopApp((*app).clone()),
-                ));
+        } else {
+            if !open_with_apps.is_empty() {
+                items = items.push(section_heading("OPEN WITH"));
+                for app in open_with_apps.iter().take(4) {
+                    items = items.push(menu_item(
+                        &app.name,
+                        None,
+                        Message::OpenWithDesktopApp((*app).clone()),
+                    ));
+                }
             }
+            items = items.push(menu_item(
+                "Open With Other Application...",
+                None,
+                Message::OpenWithDialog(target.clone()),
+            ));
         }
         if !custom_actions.is_empty() {
             items = items.push(section_heading("ACTIONS"));
@@ -827,6 +837,12 @@ pub fn view_dropdown_overlay<'a>(
                 Message::ToggleColumn("type"),
             ));
             list = list.push(menu_toggle(
+                "Created Column",
+                app.config.show_created_column,
+                None,
+                Message::ToggleColumn("created"),
+            ));
+            list = list.push(menu_toggle(
                 "Permissions Column",
                 app.config.show_permissions_column,
                 None,
@@ -1161,4 +1177,124 @@ fn proto_chip<'a>(proto: ServerProtocol, active: ServerProtocol) -> Element<'a, 
         .style(move |t, s| ui_theme::seg_btn(t, s, is_active))
         .on_press(Message::ConnectServerProtocol(proto))
         .into()
+}
+
+fn view_open_with_modal<'a>(
+    app: &'a QuickFm,
+    state: &'a OpenWithModalState,
+) -> Element<'a, Message> {
+    let file_name = state
+        .target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| state.target.display().to_string());
+
+    let recommended = apps_for_mime(&app.desktop_apps, &state.mime_type);
+    let rec_ids: std::collections::HashSet<&str> =
+        recommended.iter().map(|a| a.id.as_str()).collect();
+    let q = state.query.trim().to_ascii_lowercase();
+
+    let matches_query = |a: &DesktopApp| -> bool {
+        if q.is_empty() {
+            return true;
+        }
+        a.name.to_ascii_lowercase().contains(&q)
+            || a.id.to_ascii_lowercase().contains(&q)
+            || a.exec.to_ascii_lowercase().contains(&q)
+    };
+
+    let mut list = column![].spacing(4);
+    let rec_filtered: Vec<&DesktopApp> = recommended
+        .into_iter()
+        .filter(|a| matches_query(a))
+        .collect();
+    if !rec_filtered.is_empty() {
+        list = list.push(section_heading("RECOMMENDED"));
+        for a in rec_filtered.into_iter().take(12) {
+            list = list.push(menu_item(
+                &a.name,
+                Some(&a.id),
+                Message::OpenWithLaunchApp(a.clone()),
+            ));
+        }
+    }
+
+    let other_filtered: Vec<&DesktopApp> = app
+        .desktop_apps
+        .iter()
+        .filter(|a| !rec_ids.contains(a.id.as_str()) && matches_query(a))
+        .take(50)
+        .collect();
+    if !other_filtered.is_empty() {
+        list = list.push(section_heading("ALL APPLICATIONS"));
+        for a in other_filtered {
+            list = list.push(menu_item(
+                &a.name,
+                Some(&a.id),
+                Message::OpenWithLaunchApp(a.clone()),
+            ));
+        }
+    } else if q.is_empty() && app.desktop_apps.is_empty() {
+        list = list.push(text("No desktop applications discovered.").size(12));
+    } else if !q.is_empty() {
+        list = list.push(text("No matching applications found.").size(12));
+    }
+
+    let content = column![
+        text(format!("Open '{file_name}' With...")).size(16),
+        text(format!("MIME type: {}", state.mime_type))
+            .size(11.5)
+            .style(|t: &Theme| text::Style {
+                color: Some(UiPalette::from_theme(t).text_muted),
+            }),
+        text_input("Type to search installed applications...", &state.query)
+            .id(Id::new(MODAL_INPUT_ID))
+            .on_input(Message::OpenWithQueryChanged)
+            .style(ui_theme::pill_input)
+            .padding([6, 10])
+            .size(12.5),
+        checkbox(state.set_as_default)
+            .label(format!("Always use selected app for {}", state.mime_type))
+            .on_toggle(Message::OpenWithToggleDefault)
+            .size(15),
+        rule::horizontal(1).style(ui_theme::hairline_rule),
+        container(scrollable(list))
+            .height(Length::Fixed(260.0))
+            .width(Length::Fill),
+        rule::horizontal(1).style(ui_theme::hairline_rule),
+        row![
+            text_input("Or run custom command...", &state.custom_cmd)
+                .on_input(Message::OpenWithCustomCmdChanged)
+                .on_submit(Message::OpenWithLaunchCustom)
+                .style(ui_theme::pill_input)
+                .padding([5, 10])
+                .size(12)
+                .width(Length::Fill),
+            button(text("Run").size(12))
+                .padding([5, 12])
+                .style(ui_theme::secondary_cta_btn)
+                .on_press_maybe(
+                    (!state.custom_cmd.trim().is_empty()).then_some(Message::OpenWithLaunchCustom)
+                ),
+            button(text("Cancel").size(12))
+                .padding([5, 12])
+                .style(ui_theme::secondary_cta_btn)
+                .on_press(Message::DismissModal),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(10);
+
+    let scrim = container(modal_card(content.into(), 520.0))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
+            ..Default::default()
+        });
+
+    opaque(mouse_area(scrim).on_press(Message::DismissModal))
 }

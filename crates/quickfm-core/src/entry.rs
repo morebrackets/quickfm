@@ -34,6 +34,7 @@ pub struct FileEntry {
     pub is_dir_target: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    pub created: Option<SystemTime>,
     pub is_hidden: bool,
     pub is_backup: bool,
     pub is_symlink: bool,
@@ -107,6 +108,16 @@ impl FileEntry {
         }
     }
 
+    pub fn formatted_created(&self) -> String {
+        match self.created {
+            Some(ts) => {
+                let dt: DateTime<Local> = ts.into();
+                dt.format("%Y-%m-%d %H:%M").to_string()
+            }
+            None => "--".to_string(),
+        }
+    }
+
     pub fn formatted_permissions(&self) -> String {
         match self.mode {
             Some(mode) => format_unix_mode(mode, self.is_directory(), self.is_symlink),
@@ -152,6 +163,7 @@ pub enum SortColumn {
     Size,
     Type,
     Modified,
+    Created,
     Owner,
     Permissions,
 }
@@ -249,6 +261,10 @@ pub fn sort_entries(entries: &mut [FileEntry], spec: SortSpec) {
                 .modified
                 .cmp(&b.modified)
                 .then_with(|| compare_names(a, b, spec.natural)),
+            SortColumn::Created => a
+                .created
+                .cmp(&b.created)
+                .then_with(|| compare_names(a, b, spec.natural)),
             SortColumn::Owner => a
                 .formatted_owner()
                 .cmp(b.formatted_owner())
@@ -283,6 +299,7 @@ mod tests {
             is_dir_target: is_dir,
             size,
             modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
+            created: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
             is_hidden: name.starts_with('.'),
             is_backup: name.ends_with('~'),
             is_symlink: false,

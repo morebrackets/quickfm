@@ -185,6 +185,10 @@ pub fn view_preferences_modal<'a>(
                 .label("Show Type column")
                 .on_toggle(|_| Message::ToggleColumn("type"))
                 .size(16),
+            checkbox(app.config.show_created_column)
+                .label("Show Created (birth time) column")
+                .on_toggle(|_| Message::ToggleColumn("created"))
+                .size(16),
             checkbox(app.config.show_permissions_column)
                 .label("Show Permissions column")
                 .on_toggle(|_| Message::ToggleColumn("perms"))

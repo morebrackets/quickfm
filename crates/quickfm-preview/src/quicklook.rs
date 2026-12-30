@@ -82,6 +82,7 @@ pub struct QuickLookPreview {
     pub name: String,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    pub created: Option<SystemTime>,
     pub permissions: String,
     pub symlink_target: Option<PathBuf>,
     pub body: PreviewBody,
@@ -112,6 +113,7 @@ pub fn load_quick_look_sync(
     let is_dir = meta.is_dir();
     let size = meta.len();
     let modified = meta.modified().ok();
+    let created = meta.created().ok();
     let permissions = unix_perms(&meta, is_dir, is_symlink);
     let name = path
         .file_name()
@@ -133,6 +135,7 @@ pub fn load_quick_look_sync(
         name,
         size,
         modified,
+        created,
         permissions,
         symlink_target,
         body,

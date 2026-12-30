@@ -1565,6 +1565,10 @@ fn view_column_headers(app: &QuickFm) -> Element<'_, Message> {
 
     hdr = hdr.push(sort_btn("Modified", SortColumn::Modified, 3));
 
+    if app.config.show_created_column {
+        hdr = hdr.push(sort_btn("Created", SortColumn::Created, 3));
+    }
+
     if app.config.show_permissions_column {
         hdr = hdr.push(sort_btn("Permissions", SortColumn::Permissions, 2));
     }
@@ -1774,6 +1778,15 @@ fn view_entry_row<'a>(
             .into(),
     };
     row_content = row_content.push(mod_text);
+
+    if app.config.show_created_column {
+        row_content = row_content.push(
+            text(entry.formatted_created())
+                .size(12)
+                .style(meta_text_style)
+                .width(Length::FillPortion(3)),
+        );
+    }
 
     if app.config.show_permissions_column {
         let perms_text: Element<'a, Message> = match meta {

@@ -265,7 +265,15 @@ pub fn generate_thumbnail_sync(
     if !meta.is_file() {
         return Err(PreviewError::Unsupported);
     }
-    if meta.len() > config.max_file_size_bytes {
+    let ext_mime = external_media_mime_for_ext(path);
+    let size_limit = if ext_mime.is_some() {
+        // Video/PDF files are commonly larger than still photos; allow up to 2 GiB
+        // (or configured limit if larger) since thumbnailers seek rather than load into RAM.
+        config.max_file_size_bytes.max(2 * 1024 * 1024 * 1024)
+    } else {
+        config.max_file_size_bytes
+    };
+    if meta.len() > size_limit {
         return Err(PreviewError::TooLarge);
     }
 
@@ -294,6 +302,8 @@ pub fn generate_thumbnail_sync(
     let (png_bytes, width, height) = if is_svg_path(path) {
         let (bytes, w, h, _, _) = render_svg_to_png(path, max_dim)?;
         (bytes, w, h)
+    } else if let Some(mime) = ext_mime {
+        run_external_thumbnailer(path, mime, max_dim)?
     } else {
         let (img, _) = decode_raster_image(path)?;
         let thumb = if img.width() > max_dim || img.height() > max_dim {
@@ -331,6 +341,265 @@ pub fn generate_thumbnail_sync(
         width,
         height,
     })
+}
+
+/// Parsed Freedesktop `/usr/share/thumbnailers/*.thumbnailer` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThumbnailerSpec {
+    pub exec: String,
+    pub mime_types: Vec<String>,
+}
+
+/// Parses a Freedesktop `[Thumbnailer Entry]` `.thumbnailer` descriptor.
+pub fn parse_thumbnailer_entry(raw: &str) -> Option<ThumbnailerSpec> {
+    let mut in_section = false;
+    let mut exec: Option<String> = None;
+    let mut mime_types: Vec<String> = Vec::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_section = trimmed == "[Thumbnailer Entry]";
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            match k.trim() {
+                "Exec" => {
+                    let val = v.trim();
+                    if !val.is_empty() {
+                        exec = Some(val.to_string());
+                    }
+                }
+                "MimeType" => {
+                    for m in v.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                        mime_types.push(m.to_ascii_lowercase());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let exec = exec?;
+    if mime_types.is_empty() {
+        return None;
+    }
+    Some(ThumbnailerSpec { exec, mime_types })
+}
+
+/// Expands Freedesktop thumbnailer `Exec=` placeholders (`%i`, `%u`, `%o`, `%s`).
+pub fn build_thumbnailer_args(
+    exec: &str,
+    input: &Path,
+    output: &Path,
+    size: u32,
+) -> Option<(String, Vec<String>)> {
+    let input_str = input.to_string_lossy();
+    let uri_str = path_to_file_uri(input);
+    let output_str = output.to_string_lossy();
+    let size_str = size.to_string();
+
+    let mut parts: Vec<String> = Vec::new();
+    for tok in split_shell_words(exec) {
+        let expanded = tok
+            .replace("%i", &input_str)
+            .replace("%u", &uri_str)
+            .replace("%o", &output_str)
+            .replace("%s", &size_str)
+            .replace("%%", "%");
+        if !expanded.is_empty() {
+            parts.push(expanded);
+        }
+    }
+    let prog = parts.first()?.clone();
+    let args = parts.into_iter().skip(1).collect();
+    Some((prog, args))
+}
+
+fn split_shell_words(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in s.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => cur.push(ch),
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn external_media_mime_for_ext(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "mp4" | "m4v" => Some("video/mp4"),
+        "mkv" => Some("video/x-matroska"),
+        "webm" => Some("video/webm"),
+        "mov" => Some("video/quicktime"),
+        "avi" => Some("video/x-msvideo"),
+        "ogv" => Some("video/ogg"),
+        "flv" => Some("video/x-flv"),
+        "wmv" => Some("video/x-ms-wmv"),
+        "ts" => Some("video/mp2t"),
+        "pdf" => Some("application/pdf"),
+        _ => None,
+    }
+}
+
+fn system_thumbnailers() -> &'static [ThumbnailerSpec] {
+    static SPECS: OnceLock<Vec<ThumbnailerSpec>> = OnceLock::new();
+    SPECS.get_or_init(|| {
+        let mut dirs_to_scan = Vec::new();
+        if let Some(local) = dirs::data_local_dir() {
+            dirs_to_scan.push(local.join("thumbnailers"));
+        }
+        dirs_to_scan.push(PathBuf::from("/usr/local/share/thumbnailers"));
+        dirs_to_scan.push(PathBuf::from("/usr/share/thumbnailers"));
+
+        let mut specs = Vec::new();
+        for dir in dirs_to_scan {
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) != Some("thumbnailer") {
+                    continue;
+                }
+                if let Ok(raw) = std::fs::read_to_string(&p)
+                    && let Some(spec) = parse_thumbnailer_entry(&raw)
+                {
+                    specs.push(spec);
+                }
+            }
+        }
+        specs
+    })
+}
+
+fn run_command_with_timeout(prog: &str, args: &[String], timeout: std::time::Duration) -> bool {
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new(prog)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+fn run_external_thumbnailer(
+    path: &Path,
+    mime: &str,
+    max_dim: u32,
+) -> Result<(Vec<u8>, u32, u32), PreviewError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_out =
+        std::env::temp_dir().join(format!("quickfm-extthumb-{}-{seq}.png", std::process::id()));
+    let timeout = std::time::Duration::from_secs(4);
+    let mut produced = false;
+
+    // 1. Try installed Freedesktop `.thumbnailer` descriptors matching `mime`.
+    for spec in system_thumbnailers() {
+        if spec.mime_types.iter().any(|m| m == mime)
+            && let Some((prog, args)) = build_thumbnailer_args(&spec.exec, path, &tmp_out, max_dim)
+            && run_command_with_timeout(&prog, &args, timeout)
+            && tmp_out.is_file()
+        {
+            produced = true;
+            break;
+        }
+    }
+
+    // 2. Clean fallback for videos (`ffmpegthumbnailer`) and PDFs (`pdftoppm`).
+    if !produced && mime.starts_with("video/") {
+        let args = vec![
+            "-i".into(),
+            path.to_string_lossy().into_owned(),
+            "-o".into(),
+            tmp_out.to_string_lossy().into_owned(),
+            "-s".into(),
+            max_dim.to_string(),
+        ];
+        if run_command_with_timeout("ffmpegthumbnailer", &args, timeout) && tmp_out.is_file() {
+            produced = true;
+        }
+    } else if !produced && mime == "application/pdf" {
+        let prefix = tmp_out.with_extension("");
+        let args = vec![
+            "-png".into(),
+            "-singlefile".into(),
+            "-f".into(),
+            "1".into(),
+            "-l".into(),
+            "1".into(),
+            "-scale-to".into(),
+            max_dim.to_string(),
+            path.to_string_lossy().into_owned(),
+            prefix.to_string_lossy().into_owned(),
+        ];
+        if run_command_with_timeout("pdftoppm", &args, timeout) && tmp_out.is_file() {
+            produced = true;
+        }
+    }
+
+    if !produced {
+        let _ = std::fs::remove_file(&tmp_out);
+        return Err(PreviewError::Unsupported);
+    }
+
+    let bytes = std::fs::read(&tmp_out);
+    let _ = std::fs::remove_file(&tmp_out);
+    let bytes = bytes?;
+
+    let (w, h) = ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .map_err(PreviewError::Io)?
+        .into_dimensions()?;
+    if w == 0 || h == 0 {
+        return Err(PreviewError::Unsupported);
+    }
+    Ok((bytes, w, h))
 }
 
 /// Encodes raw sRGB RGBA8 pixels into a PNG file (used by headless/automated window capture).
@@ -446,5 +715,39 @@ mod tests {
         assert!(webp_thumb.png_bytes.starts_with(b"\x89PNG"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_freedesktop_thumbnailer_and_expands_args() {
+        let raw = r#"
+[Thumbnailer Entry]
+TryExec=ffmpegthumbnailer
+Exec=ffmpegthumbnailer -i %i -o %o -s %s -f
+MimeType=video/mp4;video/x-matroska;video/webm;
+"#;
+        let spec = parse_thumbnailer_entry(raw).expect("valid thumbnailer");
+        assert_eq!(spec.mime_types.len(), 3);
+        assert!(spec.mime_types.contains(&"video/mp4".to_string()));
+
+        let (prog, args) = build_thumbnailer_args(
+            &spec.exec,
+            Path::new("/tmp/my clip.mp4"),
+            Path::new("/tmp/out.png"),
+            256,
+        )
+        .expect("expanded args");
+        assert_eq!(prog, "ffmpegthumbnailer");
+        assert_eq!(
+            args,
+            vec![
+                "-i",
+                "/tmp/my clip.mp4",
+                "-o",
+                "/tmp/out.png",
+                "-s",
+                "256",
+                "-f"
+            ]
+        );
     }
 }

@@ -112,6 +112,7 @@ mod tests {
             is_dir_target: false,
             size: 10,
             modified: None,
+            created: None,
             is_hidden: false,
             is_backup: false,
             is_symlink: false,

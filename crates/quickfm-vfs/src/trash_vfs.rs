@@ -95,6 +95,7 @@ pub fn list_trash_as_directory() -> Result<DirectoryListing, VfsError> {
             is_dir_target: false,
             size: 0,
             modified: m.deleted_at,
+            created: None,
             is_hidden: false,
             is_backup: false,
             is_symlink: false,

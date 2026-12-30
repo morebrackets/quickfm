@@ -29,6 +29,7 @@ pub struct PropertiesModalState {
     pub active_tab: PropertiesTab,
     pub mime_type: String,
     pub symlink_target: Option<PathBuf>,
+    pub created: Option<std::time::SystemTime>,
     pub is_dir: bool,
     pub stats: Option<RecursiveStats>,
     pub stats_loading: bool,
@@ -308,6 +309,15 @@ pub fn view_properties_modal<'a>(
             if let Some(target) = &state.symlink_target {
                 col = col.push(kv_row("Symlink Target:", &target.display().to_string()));
             }
+            if state.targets.len() == 1
+                && let Some(created) = state.created
+            {
+                let dt: chrono::DateTime<chrono::Local> = created.into();
+                col = col.push(kv_row(
+                    "Created:",
+                    &dt.format("%Y-%m-%d %H:%M:%S").to_string(),
+                ));
+            }
             col.into()
         }
         PropertiesTab::Permissions => {
@@ -353,6 +363,15 @@ pub fn view_properties_modal<'a>(
             let mut list = column![
                 kv_row("MIME Type:", &state.mime_type),
                 kv_row("Default App:", current_default),
+                row![
+                    space::horizontal(),
+                    button(text("Browse All Applications...").size(11.5))
+                        .padding([4, 10])
+                        .style(button::secondary)
+                        .on_press_maybe(
+                            state.targets.first().cloned().map(Message::OpenWithDialog)
+                        ),
+                ],
                 rule::horizontal(1),
             ]
             .spacing(6);

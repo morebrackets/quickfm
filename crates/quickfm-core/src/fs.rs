@@ -127,6 +127,7 @@ pub fn list_directory_sync_filtered(
 
         let size = effective_meta.map(|m| m.len()).unwrap_or(0);
         let modified = effective_meta.and_then(|m| m.modified().ok());
+        let created = effective_meta.and_then(|m| m.created().ok());
         let (mode, owner) = extract_unix_meta(effective_meta);
         let access = classify_metadata_access(
             effective_meta,
@@ -140,6 +141,7 @@ pub fn list_directory_sync_filtered(
             is_dir_target,
             size,
             modified,
+            created,
             is_hidden,
             is_backup,
             is_symlink,
@@ -196,6 +198,7 @@ pub fn entry_from_path_sync(path: &Path) -> Option<FileEntry> {
     let is_backup = name.ends_with('~');
     let size = effective_meta.len();
     let modified = effective_meta.modified().ok();
+    let created = effective_meta.created().ok();
     let (mode, owner) = extract_unix_meta(Some(effective_meta));
     let access = classify_metadata_access(
         Some(effective_meta),
@@ -209,6 +212,7 @@ pub fn entry_from_path_sync(path: &Path) -> Option<FileEntry> {
         is_dir_target,
         size,
         modified,
+        created,
         is_hidden,
         is_backup,
         is_symlink,

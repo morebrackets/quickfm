@@ -275,6 +275,7 @@ pub fn list_archive_dir_sync(
             is_dir_target: is_dir,
             size,
             modified: None,
+            created: None,
             is_hidden,
             is_backup,
             is_symlink: false,

@@ -519,8 +519,19 @@ pub fn view_quick_look_modal<'a>(
 ) -> Element<'a, Message> {
     let header_title = preview.map(|p| p.name.as_str()).unwrap_or("Quick Look");
 
-    let mut header =
-        row![text(header_title).size(15), space::horizontal()].align_y(Alignment::Center);
+    let mut header = row![
+        button(text("◀").size(11))
+            .padding([3, 8])
+            .style(button::secondary)
+            .on_press(Message::QuickLookStep(-1)),
+        button(text("▶").size(11))
+            .padding([3, 8])
+            .style(button::secondary)
+            .on_press(Message::QuickLookStep(1)),
+        text(header_title).size(15),
+        space::horizontal(),
+    ]
+    .align_y(Alignment::Center);
     if matches!(preview.map(|p| &p.body), Some(PreviewBody::Image { .. })) {
         header = header
             .push(
@@ -537,12 +548,31 @@ pub fn view_quick_look_modal<'a>(
                     .on_press(Message::QuickLookZoom(0.25)),
             );
     }
-    header = header.push(
-        button(text("Close (Esc)").size(11))
-            .padding([4, 10])
-            .style(button::secondary)
-            .on_press(Message::DismissModal),
-    );
+    header = header
+        .push(
+            button(text("Open").size(11))
+                .padding([4, 9])
+                .style(button::primary)
+                .on_press(Message::QuickLookOpen),
+        )
+        .push(
+            button(text("Rename").size(11))
+                .padding([4, 9])
+                .style(button::secondary)
+                .on_press(Message::QuickLookRename),
+        )
+        .push(
+            button(text("Trash").size(11))
+                .padding([4, 9])
+                .style(button::danger)
+                .on_press(Message::QuickLookTrash),
+        )
+        .push(
+            button(text("Close (Esc)").size(11))
+                .padding([4, 10])
+                .style(button::secondary)
+                .on_press(Message::DismissModal),
+        );
 
     let body: Element<'a, Message> = if loading {
         container(text("Loading preview...").size(13))
@@ -633,10 +663,14 @@ pub fn render_preview_content<'a>(
     zoom: f32,
     base_img_px: f32,
 ) -> Element<'a, Message> {
+    let created_part = preview
+        .created
+        .map(|c| format!(" • Created: {}", fmt_time(Some(c))))
+        .unwrap_or_default();
     let mut meta = column![
         text(&preview.name).size(13),
         text(format!(
-            "Size: {} • Perms: {} • Modified: {}",
+            "Size: {} • Perms: {} • Modified: {}{created_part}",
             format_size(preview.size, BINARY),
             preview.permissions,
             fmt_time(preview.modified),
