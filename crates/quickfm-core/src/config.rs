@@ -57,10 +57,14 @@ pub enum SidebarMode {
 pub struct AppConfig {
     pub show_hidden: bool,
     pub show_backup_files: bool,
+    pub dim_hidden_files: bool,
     pub confirm_permanent_delete: bool,
     pub single_click_activate: bool,
     pub restore_session: bool,
+    pub switch_to_new_tab: bool,
+    pub select_after_operation: bool,
     pub default_view_mode: ViewMode,
+    pub zoom_level: i8,
     pub theme: String,
     pub follow_system_theme: bool,
     pub keymap: KeymapMode,
@@ -74,6 +78,7 @@ pub struct AppConfig {
     pub sort_order: SortOrder,
     pub dirs_first: bool,
     pub natural_sort: bool,
+    pub hidden_last: bool,
     pub group_by_kind: bool,
     pub thumbnails_enabled: bool,
     pub thumbnail_max_size_mb: u64,
@@ -81,6 +86,29 @@ pub struct AppConfig {
     pub show_type_column: bool,
     pub show_permissions_column: bool,
     pub show_owner_column: bool,
+    pub search_history: Vec<String>,
+}
+
+/// Minimum and maximum discrete zoom levels.
+pub const MIN_ZOOM_LEVEL: i8 = -2;
+pub const MAX_ZOOM_LEVEL: i8 = 4;
+
+/// Converts a discrete `zoom_level` (`-2..=4`) into a UI scale factor (`0.75..=2.0`).
+pub fn zoom_factor(level: i8) -> f32 {
+    match level.clamp(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL) {
+        -2 => 0.75,
+        -1 => 0.875,
+        0 => 1.0,
+        1 => 1.25,
+        2 => 1.5,
+        3 => 1.75,
+        _ => 2.0,
+    }
+}
+
+/// Returns the integer zoom percentage (e.g., `100`, `125`, `150`).
+pub fn zoom_percent(level: i8) -> u32 {
+    (zoom_factor(level) * 100.0).round() as u32
 }
 
 impl Default for AppConfig {
@@ -88,10 +116,14 @@ impl Default for AppConfig {
         Self {
             show_hidden: false,
             show_backup_files: true,
+            dim_hidden_files: true,
             confirm_permanent_delete: true,
             single_click_activate: false,
             restore_session: true,
+            switch_to_new_tab: true,
+            select_after_operation: true,
             default_view_mode: ViewMode::DetailedList,
+            zoom_level: 0,
             theme: "adwaita-dark".to_string(),
             follow_system_theme: false,
             keymap: KeymapMode::Default,
@@ -105,6 +137,7 @@ impl Default for AppConfig {
             sort_order: SortOrder::Ascending,
             dirs_first: true,
             natural_sort: true,
+            hidden_last: false,
             group_by_kind: false,
             thumbnails_enabled: true,
             thumbnail_max_size_mb: 32,
@@ -112,6 +145,7 @@ impl Default for AppConfig {
             show_type_column: true,
             show_permissions_column: false,
             show_owner_column: false,
+            search_history: Vec::new(),
         }
     }
 }
@@ -123,6 +157,7 @@ impl AppConfig {
             order: self.sort_order,
             dirs_first: self.dirs_first,
             natural: self.natural_sort,
+            hidden_last: self.hidden_last,
         }
     }
 
@@ -131,6 +166,11 @@ impl AppConfig {
         self.sort_order = spec.order;
         self.dirs_first = spec.dirs_first;
         self.natural_sort = spec.natural;
+        self.hidden_last = spec.hidden_last;
+    }
+
+    pub fn zoom_scale(&self) -> f32 {
+        zoom_factor(self.zoom_level)
     }
 }
 
@@ -498,5 +538,21 @@ mod tests {
             detect_terminal(Some("my-custom-term --flag")).as_deref(),
             Some("my-custom-term --flag")
         );
+    }
+
+    #[test]
+    fn legacy_config_defaults_and_zoom_clamping() {
+        let path = tmp_file("legacy_cfg");
+        std::fs::write(&path, "show_hidden = true\n").unwrap();
+        let loaded = load_config_from(&path);
+        assert!(loaded.show_hidden);
+        assert!(loaded.dim_hidden_files);
+        assert!(loaded.select_after_operation);
+        assert!(loaded.switch_to_new_tab);
+        assert_eq!(loaded.zoom_level, 0);
+        assert_eq!(zoom_percent(-10), 75);
+        assert_eq!(zoom_percent(0), 100);
+        assert_eq!(zoom_percent(10), 200);
+        let _ = std::fs::remove_file(&path);
     }
 }

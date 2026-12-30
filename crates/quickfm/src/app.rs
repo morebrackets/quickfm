@@ -2,6 +2,7 @@ use crate::dnd::{self, NativeDndEvent};
 use crate::icons::AssetCache;
 use crate::modals::{MODAL_INPUT_ID, clamped_point};
 use crate::palette::{FindFilesForm, PaletteMode, build_palette_entries};
+use crate::preferences::{PreferencesModalState, PreferencesTab};
 use crate::prefetch::{DirPrefetcher, PrefetchSettings, entry_group_rank};
 use crate::terminal::EmbeddedTerminal;
 use crate::themes::{ThemePack, load_all_themes, resolve_theme};
@@ -23,16 +24,16 @@ use quickfm_core::{
     ConflictAction, ConflictInfo, ConflictResolution, DirectoryListing, DirectoryWatcher,
     FileChecksums, FileEntry, FileTemplate, FolderPreference, FolderPreferencesStore,
     GitRepoStatus, IpcCommand, JobControl, JobEvent, JobId, JobOutcome, JobProgress, JobSpec,
-    KeymapMode, NavigationHistory, PaneSession, Place, RecursiveStats, SelectionState,
-    SessionState, SidebarMode, SortColumn, SortSpec, SplitOrientation, TabSession, UndoAction,
-    UndoJournal, ViewMode, VimAction, VimState, WorkspaceLayout, apply_unix_permissions,
-    complete_path_prefix, compute_checksums, compute_recursive_stats,
-    copy_text_to_system_clipboard, default_places, execute_bulk_rename, execute_redo, execute_undo,
-    filename_stem_range, ipc_socket_path, list_templates, load_config, load_folder_prefs,
-    load_session, mounted_volumes, nearest_existing_ancestor, open_terminal_in, parse_octal_mode,
-    preview_bulk_rename, query_git_status, read_files_from_system_clipboard,
+    KeymapMode, MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL, NavigationHistory, PaneSession, Place,
+    RecursiveStats, SelectionState, SessionState, SidebarMode, SortColumn, SortSpec,
+    SplitOrientation, TabSession, UndoAction, UndoJournal, ViewMode, VimAction, VimState,
+    WorkspaceLayout, apply_unix_permissions, complete_path_prefix, compute_checksums,
+    compute_recursive_stats, copy_text_to_system_clipboard, default_places, execute_bulk_rename,
+    execute_redo, execute_undo, filename_stem_range, ipc_socket_path, list_templates, load_config,
+    load_folder_prefs, load_session, mounted_volumes, nearest_existing_ancestor, open_terminal_in,
+    parse_octal_mode, preview_bulk_rename, query_git_status, read_files_from_system_clipboard,
     read_text_from_system_clipboard, run_ipc_server, save_config, save_folder_prefs, save_session,
-    sort_entries, spawn_job, state_dir, write_files_to_system_clipboard,
+    sort_entries, spawn_job, state_dir, write_files_to_system_clipboard, zoom_percent,
 };
 use quickfm_linux::{
     Bookmark, ChooserMode, ChooserRequest, ChooserResponse, CustomAction, DesktopApp,
@@ -288,10 +289,29 @@ pub enum Message {
     NewTab(usize),
     ReopenClosedTab,
     SelectTab(usize, usize),
+    NextTab,
+    PrevTab,
     CloseTab(usize, usize),
     TogglePinTab(usize, usize),
+    TabRightClicked(usize, usize),
+    DuplicateTab(usize, usize),
+    CloseOtherTabs(usize, usize),
+    CloseTabsToRight(usize, usize),
+    MoveTabToOtherPane(usize, usize),
     SelectAll,
+    DeselectAll,
     InvertSelection,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    OpenPreferencesModal,
+    OpenShortcutsModal,
+    PrefSelectTab(PreferencesTab),
+    PrefToggle(&'static str, bool),
+    PrefDefaultViewMode(ViewMode),
+    PrefTerminalChanged(String),
+    PrefThumbMaxMbChanged(String),
+    PrefResetDefaults,
     CopySelected,
     CutSelected,
     Paste,
@@ -366,6 +386,15 @@ pub enum Shortcut {
     NewTab,
     ReopenClosedTab,
     CloseTab,
+    NextTab,
+    PrevTab,
+    SelectTabNumber(usize),
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    DeselectAll,
+    OpenPreferences,
+    OpenShortcuts,
     Escape,
     OpenSelected,
     MoveUp(bool),
@@ -408,6 +437,7 @@ pub struct ContextMenuState {
     pub target_is_dir: bool,
     pub target_mime: Option<String>,
     pub is_bookmark: bool,
+    pub tab_target: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone)]
@@ -444,6 +474,8 @@ pub enum ActiveModal {
         path: PathBuf,
         name: String,
     },
+    Preferences(PreferencesModalState),
+    Shortcuts,
     Palette {
         mode: PaletteMode,
         query: String,
@@ -834,6 +866,7 @@ pub struct QuickFm {
     job_tx: Option<mpsc::UnboundedSender<JobEvent>>,
     watch_sync_tx: Option<mpsc::UnboundedSender<Vec<PathBuf>>>,
     pending_jobs: Vec<JobSpec>,
+    pending_select_paths: Vec<PathBuf>,
     modifiers: Modifiers,
     cursor_pos: Point,
     last_click: Option<(PathBuf, Instant)>,
@@ -1080,6 +1113,7 @@ impl QuickFm {
             job_tx: None,
             watch_sync_tx: None,
             pending_jobs: Vec::new(),
+            pending_select_paths: Vec::new(),
             modifiers: Modifiers::empty(),
             cursor_pos: Point::new(260.0, 160.0),
             last_click: None,
@@ -1312,12 +1346,53 @@ impl QuickFm {
             }) => {
                 let ignored = status == event::Status::Ignored;
 
+                if matches!(key.as_ref(), Key::Named(Named::Tab)) && modifiers == Modifiers::CTRL {
+                    return Some(Message::KeyboardShortcut(Shortcut::NextTab));
+                }
+                if matches!(key.as_ref(), Key::Named(Named::Tab))
+                    && modifiers == (Modifiers::CTRL | Modifiers::SHIFT)
+                {
+                    return Some(Message::KeyboardShortcut(Shortcut::PrevTab));
+                }
                 if matches!(key.as_ref(), Key::Named(Named::Tab)) && modifiers.is_empty() {
                     return Some(Message::KeyboardShortcut(Shortcut::TabKey));
                 }
 
                 let shortcut = match (key.as_ref(), modifiers) {
                     (Key::Named(Named::Escape), m) if m.is_empty() => Some(Shortcut::Escape),
+                    (Key::Named(Named::F1), m) if m.is_empty() => Some(Shortcut::OpenShortcuts),
+                    (Key::Character(","), m) if m.control() && !m.alt() => {
+                        Some(Shortcut::OpenPreferences)
+                    }
+                    (Key::Character("?"), m) if m.control() && !m.alt() => {
+                        Some(Shortcut::OpenShortcuts)
+                    }
+                    (Key::Character("."), m) if m.control() && !m.alt() && !m.shift() => {
+                        Some(Shortcut::OpenTerminal)
+                    }
+                    (Key::Character("+" | "="), m) if m.control() && !m.alt() => {
+                        Some(Shortcut::ZoomIn)
+                    }
+                    (Key::Character("-" | "_"), m) if m.control() && !m.alt() => {
+                        Some(Shortcut::ZoomOut)
+                    }
+                    (Key::Character("0"), m) if m.control() && !m.alt() => {
+                        Some(Shortcut::ZoomReset)
+                    }
+                    (Key::Named(Named::PageDown), m) if m.control() && !m.alt() => {
+                        Some(Shortcut::NextTab)
+                    }
+                    (Key::Named(Named::PageUp), m) if m.control() && !m.alt() => {
+                        Some(Shortcut::PrevTab)
+                    }
+                    (Key::Character(ch), m)
+                        if m == Modifiers::ALT
+                            && ch.len() == 1
+                            && ch.as_bytes()[0].is_ascii_digit() =>
+                    {
+                        let digit = (ch.as_bytes()[0] - b'0') as usize;
+                        (digit >= 1).then_some(Shortcut::SelectTabNumber(digit - 1))
+                    }
                     (Key::Named(Named::ArrowLeft), m) if m == Modifiers::ALT => {
                         Some(Shortcut::Back)
                     }
@@ -1390,6 +1465,9 @@ impl QuickFm {
                     }
                     (Key::Character("s"), m) if m.control() && !m.alt() && ignored => {
                         Some(Shortcut::SelectByPattern)
+                    }
+                    (Key::Character("a"), m) if m.control() && m.shift() && !m.alt() && ignored => {
+                        Some(Shortcut::DeselectAll)
                     }
                     (Key::Character("a"), m) if m.control() && !m.alt() && ignored => {
                         Some(Shortcut::SelectAll)
@@ -1478,6 +1556,24 @@ impl QuickFm {
             let ipc = Subscription::run_with(sock, ipc_event_stream).map(Message::IpcReceived);
             subs.push(fm1);
             subs.push(ipc);
+        }
+        if self.modifiers.control() && self.modal.is_none() {
+            subs.push(event::listen_with(|evt, _status, _id| match evt {
+                Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                    let y = match delta {
+                        mouse::ScrollDelta::Lines { y, .. }
+                        | mouse::ScrollDelta::Pixels { y, .. } => y,
+                    };
+                    if y > 0.0 {
+                        Some(Message::ZoomIn)
+                    } else if y < 0.0 {
+                        Some(Message::ZoomOut)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }));
         }
         if self.marquee.is_some() || self.pending_drag.is_some() {
             subs.push(event::listen_with(|evt, _status, _id| match evt {
@@ -3067,6 +3163,7 @@ impl QuickFm {
                     target_is_dir: true,
                     target_mime: None,
                     is_bookmark: true,
+                    tab_target: None,
                 });
                 Task::none()
             }
@@ -3338,6 +3435,7 @@ impl QuickFm {
                     target_is_dir: is_dir,
                     target_mime,
                     is_bookmark: false,
+                    tab_target: None,
                 });
                 Task::none()
             }
@@ -3352,6 +3450,7 @@ impl QuickFm {
                     target_is_dir: false,
                     target_mime: None,
                     is_bookmark: false,
+                    tab_target: None,
                 });
                 Task::none()
             }
@@ -3436,6 +3535,134 @@ impl QuickFm {
                 Task::none()
             }
 
+            Message::NextTab => {
+                let p = self.active_pane;
+                let len = self.panes[p].tabs.len();
+                if len > 1 {
+                    self.panes[p].active_tab = (self.panes[p].active_tab + 1) % len;
+                    self.persist_session();
+                }
+                Task::none()
+            }
+
+            Message::PrevTab => {
+                let p = self.active_pane;
+                let len = self.panes[p].tabs.len();
+                if len > 1 {
+                    self.panes[p].active_tab = (self.panes[p].active_tab + len - 1) % len;
+                    self.persist_session();
+                }
+                Task::none()
+            }
+
+            Message::TabRightClicked(pane_idx, tab_idx) => {
+                let p = pane_idx.min(1);
+                if tab_idx < self.panes[p].tabs.len() {
+                    self.active_pane = p;
+                    self.dropdown = None;
+                    self.cursor_pos = last_cursor_pos();
+                    self.context_menu = Some(ContextMenuState {
+                        position: self.cursor_pos,
+                        target: None,
+                        target_is_dir: false,
+                        target_mime: None,
+                        is_bookmark: false,
+                        tab_target: Some((p, tab_idx)),
+                    });
+                }
+                Task::none()
+            }
+
+            Message::DuplicateTab(pane_idx, tab_idx) => {
+                self.context_menu = None;
+                let p = pane_idx.min(1);
+                if let Some(tab) = self.panes[p].tabs.get(tab_idx) {
+                    let loc = tab.location.clone();
+                    return self.open_location_tab_in_pane(p, loc);
+                }
+                Task::none()
+            }
+
+            Message::CloseOtherTabs(pane_idx, keep_idx) => {
+                self.context_menu = None;
+                let p = pane_idx.min(1);
+                if keep_idx >= self.panes[p].tabs.len() {
+                    return Task::none();
+                }
+                let keep_id = self.panes[p].tabs[keep_idx].id;
+                let mut i = 0;
+                while i < self.panes[p].tabs.len() {
+                    let tab = &self.panes[p].tabs[i];
+                    if tab.id != keep_id && !tab.pinned {
+                        let removed = self.panes[p].tabs.remove(i);
+                        if let Some(st) = &removed.search_tab {
+                            st.cancel.store(true, Ordering::Relaxed);
+                        }
+                        self.closed_tabs.push(removed.current_dir().to_path_buf());
+                    } else {
+                        i += 1;
+                    }
+                }
+                if let Some(pos) = self.panes[p].tabs.iter().position(|t| t.id == keep_id) {
+                    self.panes[p].active_tab = pos;
+                } else {
+                    self.panes[p].active_tab = 0;
+                }
+                self.persist_session();
+                self.sync_watched_dirs();
+                Task::none()
+            }
+
+            Message::CloseTabsToRight(pane_idx, idx) => {
+                self.context_menu = None;
+                let p = pane_idx.min(1);
+                if idx + 1 >= self.panes[p].tabs.len() {
+                    return Task::none();
+                }
+                let mut i = idx + 1;
+                while i < self.panes[p].tabs.len() {
+                    if !self.panes[p].tabs[i].pinned {
+                        let removed = self.panes[p].tabs.remove(i);
+                        if let Some(st) = &removed.search_tab {
+                            st.cancel.store(true, Ordering::Relaxed);
+                        }
+                        self.closed_tabs.push(removed.current_dir().to_path_buf());
+                    } else {
+                        i += 1;
+                    }
+                }
+                if self.panes[p].active_tab >= self.panes[p].tabs.len() {
+                    self.panes[p].active_tab = self.panes[p].tabs.len().saturating_sub(1);
+                }
+                self.persist_session();
+                self.sync_watched_dirs();
+                Task::none()
+            }
+
+            Message::MoveTabToOtherPane(pane_idx, tab_idx) => {
+                self.context_menu = None;
+                let src = pane_idx.min(1);
+                let dst = 1 - src;
+                if tab_idx >= self.panes[src].tabs.len() {
+                    return Task::none();
+                }
+                let loc = self.panes[src].tabs[tab_idx].location.clone();
+                if !self.dual_pane {
+                    self.dual_pane = true;
+                }
+                let task = self.open_location_tab_in_pane(dst, loc);
+                if self.panes[src].tabs.len() > 1 && !self.panes[src].tabs[tab_idx].pinned {
+                    self.panes[src].tabs.remove(tab_idx);
+                    if self.panes[src].active_tab >= self.panes[src].tabs.len() {
+                        self.panes[src].active_tab = self.panes[src].tabs.len() - 1;
+                    }
+                }
+                self.active_pane = dst;
+                self.persist_session();
+                self.sync_watched_dirs();
+                task
+            }
+
             Message::CloseTab(pane_idx, index) => {
                 let p = pane_idx.min(1);
                 self.context_menu = None;
@@ -3467,6 +3694,181 @@ impl QuickFm {
                 let ordered = self.active_tab().visible_paths();
                 self.active_tab_mut().selection.select_all(&ordered);
                 Task::none()
+            }
+
+            Message::DeselectAll => {
+                self.context_menu = None;
+                self.active_tab_mut().selection.clear_all();
+                Task::none()
+            }
+
+            Message::ZoomIn => {
+                let next = (self.config.zoom_level + 1).min(MAX_ZOOM_LEVEL);
+                if next != self.config.zoom_level {
+                    self.config.zoom_level = next;
+                    self.persist_config();
+                    self.status_notice = Some(format!("Zoom: {}%", zoom_percent(next)));
+                    return self.schedule_visible_thumbnails();
+                }
+                Task::none()
+            }
+
+            Message::ZoomOut => {
+                let next = (self.config.zoom_level - 1).max(MIN_ZOOM_LEVEL);
+                if next != self.config.zoom_level {
+                    self.config.zoom_level = next;
+                    self.persist_config();
+                    self.status_notice = Some(format!("Zoom: {}%", zoom_percent(next)));
+                }
+                Task::none()
+            }
+
+            Message::ZoomReset => {
+                if self.config.zoom_level != 0 {
+                    self.config.zoom_level = 0;
+                    self.persist_config();
+                    self.status_notice = Some("Zoom: 100%".to_string());
+                }
+                Task::none()
+            }
+
+            Message::OpenPreferencesModal => {
+                self.context_menu = None;
+                self.dropdown = None;
+                self.modal = Some(ActiveModal::Preferences(PreferencesModalState::from_app(
+                    self,
+                )));
+                Task::none()
+            }
+
+            Message::OpenShortcutsModal => {
+                self.context_menu = None;
+                self.dropdown = None;
+                self.modal = Some(ActiveModal::Shortcuts);
+                Task::none()
+            }
+
+            Message::PrefSelectTab(tab) => {
+                if let Some(ActiveModal::Preferences(st)) = &mut self.modal {
+                    st.active_tab = tab;
+                }
+                Task::none()
+            }
+
+            Message::PrefToggle(key, val) => {
+                let mut resort = false;
+                let mut reload = false;
+                match key {
+                    "single_click" => self.config.single_click_activate = val,
+                    "confirm_delete" => self.config.confirm_permanent_delete = val,
+                    "restore_session" => self.config.restore_session = val,
+                    "switch_to_new_tab" => self.config.switch_to_new_tab = val,
+                    "select_after_op" => self.config.select_after_operation = val,
+                    "dim_hidden" => self.config.dim_hidden_files = val,
+                    "show_backup" => {
+                        self.config.show_backup_files = val;
+                        reload = true;
+                    }
+                    "git_badges" => {
+                        self.config.show_git_badges = val;
+                        reload = true;
+                    }
+                    "thumbs_enabled" => {
+                        self.config.thumbnails_enabled = val;
+                        self.persist_config();
+                        if val {
+                            return self.schedule_visible_thumbnails();
+                        }
+                        return Task::none();
+                    }
+                    "thumbs_local" => self.config.thumbnails_local_only = val,
+                    "dirs_first" => {
+                        self.config.dirs_first = val;
+                        self.sort.dirs_first = val;
+                        resort = true;
+                    }
+                    "natural_sort" => {
+                        self.config.natural_sort = val;
+                        self.sort.natural = val;
+                        resort = true;
+                    }
+                    "hidden_last" => {
+                        self.config.hidden_last = val;
+                        self.sort.hidden_last = val;
+                        resort = true;
+                    }
+                    "group_by_kind" => {
+                        self.config.group_by_kind = val;
+                        resort = true;
+                    }
+                    "follow_system_theme" => {
+                        self.config.follow_system_theme = val;
+                    }
+                    _ => {}
+                }
+                self.persist_config();
+                if resort {
+                    for pane in &mut self.panes {
+                        for tab in &mut pane.tabs {
+                            sort_entries(&mut tab.entries, self.sort);
+                            if self.config.group_by_kind {
+                                tab.entries.sort_by_key(entry_group_rank);
+                            }
+                            tab.reset_display_cache();
+                            tab.ensure_display_cached(&mut self.assets, self.view_mode);
+                        }
+                    }
+                }
+                if reload {
+                    return self.reload_all_tabs();
+                }
+                Task::none()
+            }
+
+            Message::PrefDefaultViewMode(mode) => {
+                self.config.default_view_mode = mode;
+                self.view_mode = mode;
+                self.persist_config();
+                self.schedule_visible_thumbnails()
+            }
+
+            Message::PrefTerminalChanged(val) => {
+                if let Some(ActiveModal::Preferences(st)) = &mut self.modal {
+                    st.terminal_input = val.clone();
+                }
+                let trimmed = val.trim().to_string();
+                self.config.terminal = (!trimmed.is_empty()).then_some(trimmed);
+                self.persist_config();
+                Task::none()
+            }
+
+            Message::PrefThumbMaxMbChanged(val) => {
+                if let Some(ActiveModal::Preferences(st)) = &mut self.modal {
+                    st.thumb_max_mb_input = val.clone();
+                }
+                if let Ok(mb) = val.trim().parse::<u64>()
+                    && (1..=2048).contains(&mb)
+                {
+                    self.config.thumbnail_max_size_mb = mb;
+                    self.persist_config();
+                }
+                Task::none()
+            }
+
+            Message::PrefResetDefaults => {
+                self.config = AppConfig::default();
+                self.sort = self.config.sort_spec();
+                self.view_mode = self.config.default_view_mode;
+                self.show_hidden = self.config.show_hidden;
+                self.active_theme = resolve_theme(&self.themes, &self.config.theme);
+                self.dark_mode = self.active_theme.is_dark;
+                self.persist_config();
+                if let Some(ActiveModal::Preferences(st)) = &mut self.modal {
+                    st.terminal_input.clear();
+                    st.thumb_max_mb_input = self.config.thumbnail_max_size_mb.to_string();
+                }
+                self.status_notice = Some("Preferences reset to defaults".to_string());
+                self.reload_all_tabs()
             }
 
             Message::InvertSelection => {
@@ -3832,7 +4234,9 @@ impl QuickFm {
                     | ActiveModal::BulkRename(_)
                     | ActiveModal::Properties(_)
                     | ActiveModal::DiskAnalyzer(_)
-                    | ActiveModal::Duplicates(_) => {}
+                    | ActiveModal::Duplicates(_)
+                    | ActiveModal::Preferences(_)
+                    | ActiveModal::Shortcuts => {}
                     ActiveModal::Conflict(c) => {
                         self.modal = Some(ActiveModal::Conflict(c));
                     }
@@ -4087,6 +4491,11 @@ impl QuickFm {
                                 job.state = TrackedJobState::Completed(outcome.summary.clone());
                             }
                             self.status_notice = Some(outcome.summary);
+                            if self.config.select_after_operation
+                                && !outcome.affected_paths.is_empty()
+                            {
+                                self.pending_select_paths = outcome.affected_paths;
+                            }
                             if let Some(undo) = outcome.undo {
                                 self.undo_journal.record(undo);
                             }
@@ -4119,6 +4528,7 @@ impl QuickFm {
             } => {
                 let mut loaded_active = false;
                 let mut recover_missing = false;
+                let active_tab_id = (pane_idx < 2).then(|| self.panes[pane_idx].active().id);
                 if pane_idx < 2
                     && let Some(tab) = self.panes[pane_idx]
                         .tabs
@@ -4145,8 +4555,20 @@ impl QuickFm {
                             tab.hidden_count = listing.hidden_count;
                             tab.error = None;
                             tab.selection.retain_existing(&valid_paths);
-                            loaded_active = pane_idx == self.active_pane
-                                && tab.id == self.panes[pane_idx].active().id;
+                            loaded_active =
+                                pane_idx == self.active_pane && active_tab_id == Some(tab.id);
+                            if loaded_active && !self.pending_select_paths.is_empty() {
+                                let matches: Vec<PathBuf> = self
+                                    .pending_select_paths
+                                    .iter()
+                                    .filter(|p| valid_paths.contains(p))
+                                    .cloned()
+                                    .collect();
+                                if !matches.is_empty() {
+                                    select_paths_in(&mut tab.selection, &matches);
+                                    self.pending_select_paths.clear();
+                                }
+                            }
                             if let Some(dir_path) = local_cache_path {
                                 let settings = PrefetchSettings {
                                     show_hidden: self.show_hidden,
@@ -4468,6 +4890,20 @@ impl QuickFm {
                 let t = self.panes[p].active_tab;
                 self.update(Message::CloseTab(p, t))
             }
+            Shortcut::NextTab => self.update(Message::NextTab),
+            Shortcut::PrevTab => self.update(Message::PrevTab),
+            Shortcut::SelectTabNumber(idx) => {
+                if idx < self.panes[self.active_pane].tabs.len() {
+                    return self.update(Message::SelectTab(self.active_pane, idx));
+                }
+                Task::none()
+            }
+            Shortcut::ZoomIn => self.update(Message::ZoomIn),
+            Shortcut::ZoomOut => self.update(Message::ZoomOut),
+            Shortcut::ZoomReset => self.update(Message::ZoomReset),
+            Shortcut::DeselectAll => self.update(Message::DeselectAll),
+            Shortcut::OpenPreferences => self.update(Message::OpenPreferencesModal),
+            Shortcut::OpenShortcuts => self.update(Message::OpenShortcutsModal),
             Shortcut::OpenSelected => self.update(Message::OpenSelected),
             Shortcut::MoveUp(extend) => {
                 let ordered = self.active_tab().visible_paths();
@@ -4801,7 +5237,9 @@ impl QuickFm {
         self.next_tab_id += 1;
         self.panes[p].tabs.push(Tab::new(id, path, false));
         let new_idx = self.panes[p].tabs.len() - 1;
-        self.panes[p].active_tab = new_idx;
+        if self.config.switch_to_new_tab {
+            self.panes[p].active_tab = new_idx;
+        }
         self.persist_session();
         self.sync_watched_dirs();
         self.reload_tab(p, new_idx, false)

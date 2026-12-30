@@ -220,6 +220,20 @@ pub fn build_palette_entries(app: &QuickFm, mode: PaletteMode, query: &str) -> V
                     Message::SyncPortalTheme,
                 ),
                 cmd("Theme: Toggle Dark / Light Mode", "", Message::ToggleTheme),
+                cmd("View: Zoom In", "Ctrl++", Message::ZoomIn),
+                cmd("View: Zoom Out", "Ctrl+-", Message::ZoomOut),
+                cmd("View: Reset Zoom (100%)", "Ctrl+0", Message::ZoomReset),
+                cmd("Edit: Deselect All", "Ctrl+Shift+A", Message::DeselectAll),
+                cmd(
+                    "Settings: Preferences...",
+                    "Ctrl+,",
+                    Message::OpenPreferencesModal,
+                ),
+                cmd(
+                    "Help: Keyboard Shortcuts...",
+                    "F1",
+                    Message::OpenShortcutsModal,
+                ),
             ]);
 
             for pack in &app.themes {

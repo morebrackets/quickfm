@@ -4,6 +4,7 @@ use crate::app::{
 use crate::palette::{
     PaletteMode, view_find_files_modal, view_palette_overlay, view_quick_look_modal,
 };
+use crate::preferences::{view_preferences_modal, view_shortcuts_modal};
 use crate::tools::{view_bulk_rename_modal, view_properties_modal};
 use crate::ui_icons::{IconTone, UiIcon, icon};
 use crate::ui_theme::{self, UiPalette};
@@ -46,6 +47,8 @@ pub fn view_modal_overlay<'a>(
         }
         ActiveModal::DiskAnalyzer(state) => return view_disk_analyzer_modal(state),
         ActiveModal::Duplicates(state) => return view_duplicates_modal(state),
+        ActiveModal::Preferences(state) => return view_preferences_modal(app, state),
+        ActiveModal::Shortcuts => return view_shortcuts_modal(),
         _ => {}
     }
 
@@ -192,7 +195,9 @@ pub fn view_modal_overlay<'a>(
         | ActiveModal::BulkRename(_)
         | ActiveModal::Properties(_)
         | ActiveModal::DiskAnalyzer(_)
-        | ActiveModal::Duplicates(_) => space().into(),
+        | ActiveModal::Duplicates(_)
+        | ActiveModal::Preferences(_)
+        | ActiveModal::Shortcuts => space().into(),
     };
 
     let _ = templates;
@@ -342,7 +347,39 @@ pub fn view_context_menu<'a>(
 ) -> Element<'a, Message> {
     let mut items = column![].spacing(2);
 
-    if menu.is_bookmark
+    if let Some((pane_idx, tab_idx)) = menu.tab_target {
+        items = items.push(menu_item(
+            "Duplicate Tab",
+            None,
+            Message::DuplicateTab(pane_idx, tab_idx),
+        ));
+        items = items.push(menu_item(
+            "Pin / Unpin Tab",
+            None,
+            Message::TogglePinTab(pane_idx, tab_idx),
+        ));
+        items = items.push(menu_item(
+            "Move Tab to Other Pane",
+            None,
+            Message::MoveTabToOtherPane(pane_idx, tab_idx),
+        ));
+        items = items.push(menu_divider());
+        items = items.push(menu_item(
+            "Close Other Tabs",
+            None,
+            Message::CloseOtherTabs(pane_idx, tab_idx),
+        ));
+        items = items.push(menu_item(
+            "Close Tabs to Right",
+            None,
+            Message::CloseTabsToRight(pane_idx, tab_idx),
+        ));
+        items = items.push(menu_item_danger(
+            "Close Tab",
+            Some("Ctrl+W"),
+            Message::CloseTab(pane_idx, tab_idx),
+        ));
+    } else if menu.is_bookmark
         && let Some(bm_path) = &menu.target
     {
         items = items.push(menu_item(
@@ -854,6 +891,16 @@ pub fn view_dropdown_overlay<'a>(
                 "Saved Workspaces...",
                 None,
                 Message::ToggleDropdown(ActiveDropdown::Workspaces),
+            ));
+            list = list.push(menu_item(
+                "Preferences...",
+                Some("Ctrl+,"),
+                Message::OpenPreferencesModal,
+            ));
+            list = list.push(menu_item(
+                "Keyboard Shortcuts...",
+                Some("F1"),
+                Message::OpenShortcutsModal,
             ));
 
             list = list.push(menu_divider());

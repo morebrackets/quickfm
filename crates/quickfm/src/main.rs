@@ -3,6 +3,7 @@ mod dnd;
 mod icons;
 mod modals;
 mod palette;
+mod preferences;
 mod prefetch;
 mod terminal;
 mod themes;

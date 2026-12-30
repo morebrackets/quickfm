@@ -21,6 +21,16 @@ const READ_ONLY_CHARM_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" 
   <rect x="7.2" y="11" width="9.6" height="7.2" rx="1.6" fill="#ffffff"/>
 </svg>"##;
 
+const SYMLINK_CHARM_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="10.5" fill="#2563eb" stroke="#ffffff" stroke-width="2.2"/>
+  <path d="M9 15l6-6M10 9h5v5" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>"##;
+
+const BROKEN_SYMLINK_CHARM_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="10.5" fill="#dc2626" stroke="#ffffff" stroke-width="2.2"/>
+  <path d="M8 16l3-3m2-2l3-3M11 8h5v5" fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>"##;
+
 const NETWORK_FOLDER_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <path d="M2.5 6.5A2 2 0 0 1 4.5 4.5h4.3l1.9 2h8.8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2z" fill="#8e7cf6"/>
   <path d="M2.5 8.5h19v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2z" fill="#a292ff"/>
@@ -56,6 +66,20 @@ fn access_charm_handle(access: AccessLevel) -> Option<svg::Handle> {
                 .get_or_init(|| svg::Handle::from_memory(READ_ONLY_CHARM_SVG))
                 .clone(),
         ),
+    }
+}
+
+fn symlink_charm_handle(broken: bool) -> svg::Handle {
+    static SYMLINK: OnceLock<svg::Handle> = OnceLock::new();
+    static BROKEN: OnceLock<svg::Handle> = OnceLock::new();
+    if broken {
+        BROKEN
+            .get_or_init(|| svg::Handle::from_memory(BROKEN_SYMLINK_CHARM_SVG))
+            .clone()
+    } else {
+        SYMLINK
+            .get_or_init(|| svg::Handle::from_memory(SYMLINK_CHARM_SVG))
+            .clone()
     }
 }
 
@@ -234,58 +258,82 @@ impl AssetCache {
     }
 }
 
-/// Overlays a crisp permission charm (red X for no-access, amber padlock for read-only)
-/// in the bottom-right corner of an icon or thumbnail without adding wrappers for normal files.
-pub fn with_access_charm<'a, Message: 'a>(
+/// Overlays symlink and/or permission charms in the corners of an icon or thumbnail
+/// without adding extra widget wrappers for normal non-symlink writable files.
+pub fn with_entry_charms<'a, Message: 'a>(
     base: Element<'a, Message>,
     access: AccessLevel,
+    is_symlink: bool,
+    broken_symlink: bool,
     box_px: f32,
 ) -> Element<'a, Message> {
-    let Some(handle) = access_charm_handle(access) else {
+    let access_handle = access_charm_handle(access);
+    if !is_symlink && access_handle.is_none() {
         return base;
-    };
+    }
 
-    let charm_px = (box_px * 0.56).clamp(10.0, 22.0);
-    let badge = container(
-        svg::Svg::new(handle)
-            .width(Length::Fixed(charm_px))
-            .height(Length::Fixed(charm_px)),
-    )
-    .width(Length::Fixed(box_px))
-    .height(Length::Fixed(box_px))
-    .align_x(Horizontal::Right)
-    .align_y(Vertical::Bottom);
+    let charm_px = (box_px * 0.52).clamp(10.0, 20.0);
+    let mut layers = stack![base]
+        .width(Length::Fixed(box_px))
+        .height(Length::Fixed(box_px));
 
-    stack![base, badge]
+    if is_symlink {
+        let sym_badge = container(
+            svg::Svg::new(symlink_charm_handle(broken_symlink))
+                .width(Length::Fixed(charm_px))
+                .height(Length::Fixed(charm_px)),
+        )
         .width(Length::Fixed(box_px))
         .height(Length::Fixed(box_px))
-        .into()
+        .align_x(Horizontal::Left)
+        .align_y(Vertical::Bottom);
+        layers = layers.push(sym_badge);
+    }
+
+    if let Some(handle) = access_handle {
+        let badge = container(
+            svg::Svg::new(handle)
+                .width(Length::Fixed(charm_px))
+                .height(Length::Fixed(charm_px)),
+        )
+        .width(Length::Fixed(box_px))
+        .height(Length::Fixed(box_px))
+        .align_x(Horizontal::Right)
+        .align_y(Vertical::Bottom);
+        layers = layers.push(badge);
+    }
+
+    layers.into()
 }
 
 /// Renders either a resolved Freedesktop SVG/PNG icon or a crisp text badge fallback,
-/// overlaid with a permission charm when the entry is read-only or inaccessible.
+/// overlaid with symlink/permission charms and optional dimming for hidden entries.
 /// Uses pre-cached `mime` when available so `view()` performs zero MIME glob matching.
-pub fn render_entry_icon<'a, Message: 'a>(
+pub fn render_entry_icon_dimmed<'a, Message: 'a>(
     assets: &'a AssetCache,
     entry: &'a FileEntry,
     cached_mime: Option<&str>,
     size_px: f32,
+    dimmed: bool,
 ) -> Element<'a, Message> {
     let bucket = if size_px >= 40.0 { 48 } else { 24 };
     let icon = match cached_mime {
         Some(m) => assets.icon_for_mime(m, bucket),
         None => assets.icon_for_entry(entry, bucket),
     };
+    let opacity = if dimmed { 0.56_f32 } else { 1.0_f32 };
 
     let base: Element<'a, Message> = if let Some(icon) = icon {
         match icon {
             CachedIcon::Svg(handle) => svg::Svg::new(handle.clone())
                 .width(Length::Fixed(size_px))
                 .height(Length::Fixed(size_px))
+                .opacity(opacity)
                 .into(),
             CachedIcon::Raster(handle) => image::Image::new(handle.clone())
                 .width(Length::Fixed(size_px))
                 .height(Length::Fixed(size_px))
+                .opacity(opacity)
                 .into(),
         }
     } else {
@@ -303,5 +351,21 @@ pub fn render_entry_icon<'a, Message: 'a>(
             .into()
     };
 
-    with_access_charm(base, entry.access, size_px)
+    let broken = entry.is_symlink
+        && entry.symlink_target.is_some()
+        && !entry.is_dir_target
+        && entry.kind == quickfm_core::EntryKind::Symlink
+        && entry.size == 0
+        && entry.mode.is_none();
+
+    with_entry_charms(base, entry.access, entry.is_symlink, broken, size_px)
+}
+
+pub fn render_entry_icon<'a, Message: 'a>(
+    assets: &'a AssetCache,
+    entry: &'a FileEntry,
+    cached_mime: Option<&str>,
+    size_px: f32,
+) -> Element<'a, Message> {
+    render_entry_icon_dimmed(assets, entry, cached_mime, size_px, false)
 }

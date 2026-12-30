@@ -3,12 +3,14 @@ use crate::app::{
     INLINE_RENAME_INPUT_ID, LOCATION_INPUT_ID, Message, Pane, QuickFm, Tab, TrackedJob,
     TrackedJobState,
 };
-use crate::icons::{render_entry_icon, render_network_folder_icon, with_access_charm};
+use crate::icons::{
+    render_entry_icon, render_entry_icon_dimmed, render_network_folder_icon, with_entry_charms,
+};
 use crate::modals::{view_context_menu, view_dropdown_overlay, view_modal_overlay};
 use crate::palette::view_inspector_pane;
 use crate::prefetch::DirPrefetcher;
 use crate::ui_icons::{IconTone, UiIcon, icon};
-use crate::ui_theme::{self, UiPalette};
+use crate::ui_theme::{self, UiPalette, with_alpha};
 use crate::widgets::dnd_widgets::{DraggableEntry, DropDestination, drop_zone};
 use crate::widgets::virtual_view::{hover_prefetch, virtual_grid, virtual_list};
 use humansize::{BINARY, format_size};
@@ -442,10 +444,13 @@ fn view_breadcrumbs<'a>(path: &'a Path, prefetcher: &Arc<DirPrefetcher>) -> Elem
         }
 
         let is_last = idx + 1 == total;
-        let btn = button(text(label).size(12.5))
-            .padding([4, 7])
-            .style(move |t, s| ui_theme::crumb_btn(t, s, is_last))
-            .on_press(Message::NavigateTo(target.clone()));
+        let btn = mouse_area(
+            button(text(label).size(12.5))
+                .padding([4, 7])
+                .style(move |t, s| ui_theme::crumb_btn(t, s, is_last))
+                .on_press(Message::NavigateTo(target.clone())),
+        )
+        .on_middle_press(Message::OpenPathInNewTab(target.clone()));
 
         crumbs = crumbs.push(hover_prefetch(btn, target, Arc::clone(prefetcher)));
     }
@@ -564,7 +569,8 @@ fn view_pane_tabs<'a>(
                     .style(move |t, s| ui_theme::tab_btn(t, s, is_active, is_active_pane))
                     .on_press(Message::SelectTab(pane_idx, idx)),
             )
-            .on_right_press(Message::TogglePinTab(pane_idx, idx))
+            .on_middle_press(Message::CloseTab(pane_idx, idx))
+            .on_right_press(Message::TabRightClicked(pane_idx, idx))
             .on_release(Message::DragDropOnDir(tab_dir.clone())),
             DropDestination::Dir(tab_dir.clone()),
             2,
@@ -583,7 +589,10 @@ fn view_pane_tabs<'a>(
     );
 
     if is_active_pane {
-        tab_row = tab_row.push(space::horizontal());
+        tab_row = tab_row.push(
+            mouse_area(space().width(Length::Fill).height(Length::Fixed(24.0)))
+                .on_double_click(Message::NewTab(pane_idx)),
+        );
         if let Some(git) = &pane.active().git_status
             && !git.branch.is_empty()
         {
@@ -1192,11 +1201,12 @@ fn view_file_pane<'a>(app: &'a QuickFm, pane_idx: usize, tab: &'a Tab) -> Elemen
         let visible = &tab.visible_indices;
         let needs_thumbs =
             tab.has_pending_thumbnails(&app.assets, app.view_mode, app.config.thumbnails_enabled);
+        let zoom = app.config.zoom_scale();
 
         match app.view_mode {
             ViewMode::DetailedList | ViewMode::MillerColumns => virtual_list(
                 visible,
-                34.0,
+                (34.0 * zoom).clamp(26.0, 56.0),
                 1.0,
                 tab.viewport,
                 24,
@@ -1208,8 +1218,8 @@ fn view_file_pane<'a>(app: &'a QuickFm, pane_idx: usize, tab: &'a Tab) -> Elemen
             ),
             ViewMode::Icon => virtual_grid(
                 visible,
-                116.0,
-                108.0,
+                (116.0 * zoom).round(),
+                (108.0 * zoom).round(),
                 8.0,
                 tab.viewport,
                 4,
@@ -1222,8 +1232,8 @@ fn view_file_pane<'a>(app: &'a QuickFm, pane_idx: usize, tab: &'a Tab) -> Elemen
             ),
             ViewMode::Compact => virtual_grid(
                 visible,
-                216.0,
-                34.0,
+                (216.0 * zoom).clamp(165.0, 340.0).round(),
+                (34.0 * zoom).clamp(26.0, 54.0).round(),
                 6.0,
                 tab.viewport,
                 6,
@@ -1236,8 +1246,8 @@ fn view_file_pane<'a>(app: &'a QuickFm, pane_idx: usize, tab: &'a Tab) -> Elemen
             ),
             ViewMode::Thumbnail => virtual_grid(
                 visible,
-                162.0,
-                172.0,
+                (162.0 * zoom).round(),
+                (172.0 * zoom).round(),
                 10.0,
                 tab.viewport,
                 3,
@@ -1492,18 +1502,40 @@ fn view_entry_row<'a>(
         .filter(|r| r.path == entry.path)
         .map(|r| r.value.as_str());
 
+    let is_dimmed = entry.is_hidden && app.config.dim_hidden_files;
+    let zoom = app.config.zoom_scale();
+    let row_h = (34.0 * zoom).clamp(26.0, 56.0);
+    let icon_px = (20.0 * zoom).clamp(16.0, 34.0);
+    let thumb_px = (22.0 * zoom).clamp(18.0, 38.0);
+    let font_px = (13.5 * zoom.sqrt()).clamp(11.5, 17.5);
+    let broken_sym = entry.is_symlink
+        && entry.symlink_target.is_some()
+        && !entry.is_dir_target
+        && entry.kind == quickfm_core::EntryKind::Symlink
+        && entry.size == 0
+        && entry.mode.is_none();
+
     let icon_el: Element<'a, Message> = if let Some(handle) = app.assets.thumbnail_for(&entry.path)
     {
-        with_access_charm(
+        with_entry_charms(
             image::Image::new(handle.clone())
-                .width(Length::Fixed(22.0))
-                .height(Length::Fixed(22.0))
+                .width(Length::Fixed(thumb_px))
+                .height(Length::Fixed(thumb_px))
+                .opacity(if is_dimmed { 0.56_f32 } else { 1.0_f32 })
                 .into(),
             entry.access,
-            22.0,
+            entry.is_symlink,
+            broken_sym,
+            thumb_px,
         )
     } else {
-        render_entry_icon(&app.assets, entry, meta.map(|m| m.mime.as_str()), 20.0)
+        render_entry_icon_dimmed(
+            &app.assets,
+            entry,
+            meta.map(|m| m.mime.as_str()),
+            icon_px,
+            is_dimmed,
+        )
     };
 
     let name_widget: Element<'a, Message> = if let Some(val) = rename_val {
@@ -1523,8 +1555,8 @@ fn view_entry_row<'a>(
             .and_then(|g| g.files.get(&entry.path))
             .map(|s| s.badge());
 
-        if !is_cut && tab.search_tab.is_none() && git_badge.is_none() {
-            text(&entry.name).size(13.5).into()
+        if !is_cut && !is_dimmed && tab.search_tab.is_none() && git_badge.is_none() {
+            text(&entry.name).size(font_px).into()
         } else {
             let badge_suffix = git_badge.map(|b| format!("  {b}")).unwrap_or_default();
             let display = if is_cut {
@@ -1544,12 +1576,14 @@ fn view_entry_row<'a>(
                 format!("{}{badge_suffix}", entry.name)
             };
             text(display)
-                .size(13.5)
+                .size(font_px)
                 .style(move |t: &Theme| {
                     let pal = UiPalette::from_theme(t);
                     text::Style {
                         color: Some(if is_cut {
                             pal.text_muted
+                        } else if is_dimmed {
+                            with_alpha(pal.text_primary, 0.58)
                         } else {
                             pal.text_primary
                         }),
@@ -1654,7 +1688,7 @@ fn view_entry_row<'a>(
     if rename_val.is_some() {
         return container(row_content)
             .width(Length::Fill)
-            .height(Length::Fixed(34.0))
+            .height(Length::Fixed(row_h))
             .padding([3, 12])
             .style(ui_theme::breadcrumb_bar)
             .into();
@@ -1664,7 +1698,7 @@ fn view_entry_row<'a>(
         ui_theme::file_row_btn(t, s, is_selected, is_cursor, alt_row)
     })
     .width(Length::Fill)
-    .height(Length::Fixed(34.0))
+    .height(Length::Fixed(row_h))
     .padding([4, 12])
     .on_left_press(Message::EntryClicked(pane_idx, entry.path.clone()))
     .on_middle_press(Message::EntryMiddleClicked(pane_idx, entry.path.clone()))
@@ -1700,29 +1734,61 @@ fn view_compact_tile<'a>(
     let entry = &tab.entries[entry_idx];
     let meta = tab.display_meta(entry_idx);
     let is_selected = tab.selection.is_selected(&entry.path);
+    let is_dimmed = entry.is_hidden && app.config.dim_hidden_files;
+    let zoom = app.config.zoom_scale();
+    let tile_w = (216.0 * zoom).clamp(165.0, 340.0).round();
+    let tile_h = (34.0 * zoom).clamp(26.0, 54.0).round();
+    let icon_px = (19.0 * zoom).clamp(15.0, 32.0);
+    let broken_sym = entry.is_symlink
+        && entry.symlink_target.is_some()
+        && !entry.is_dir_target
+        && entry.kind == quickfm_core::EntryKind::Symlink
+        && entry.size == 0
+        && entry.mode.is_none();
     let icon_el: Element<'a, Message> = if let Some(handle) = app.assets.thumbnail_for(&entry.path)
     {
-        with_access_charm(
+        with_entry_charms(
             image::Image::new(handle.clone())
-                .width(Length::Fixed(20.0))
-                .height(Length::Fixed(20.0))
+                .width(Length::Fixed(icon_px))
+                .height(Length::Fixed(icon_px))
+                .opacity(if is_dimmed { 0.56_f32 } else { 1.0_f32 })
                 .into(),
             entry.access,
-            20.0,
+            entry.is_symlink,
+            broken_sym,
+            icon_px,
         )
     } else {
-        render_entry_icon(&app.assets, entry, meta.map(|m| m.mime.as_str()), 19.0)
+        render_entry_icon_dimmed(
+            &app.assets,
+            entry,
+            meta.map(|m| m.mime.as_str()),
+            icon_px,
+            is_dimmed,
+        )
     };
-    let label = truncate_label(&entry.name, 22);
+    let label = truncate_label(&entry.name, (22.0 * zoom.sqrt()).round() as usize);
+    let label_el = text(label)
+        .size((12.5 * zoom.sqrt()).clamp(10.5, 16.0))
+        .style(move |t: &Theme| {
+            let pal = UiPalette::from_theme(t);
+            text::Style {
+                color: Some(if is_dimmed {
+                    with_alpha(pal.text_primary, 0.58)
+                } else {
+                    pal.text_primary
+                }),
+            }
+        });
 
     let mut item = DraggableEntry::new(
-        row![icon_el, text(label).size(12.5)]
+        row![icon_el, label_el]
             .spacing(8)
             .align_y(Alignment::Center),
         move |t, s| ui_theme::file_card_btn(t, s, is_selected),
     )
-    .width(Length::Fixed(216.0))
-    .height(Length::Fixed(34.0))
+    .width(Length::Fixed(tile_w))
+    .height(Length::Fixed(tile_h))
     .padding([5, 10])
     .on_left_press(Message::EntryClicked(pane_idx, entry.path.clone()))
     .on_middle_press(Message::EntryMiddleClicked(pane_idx, entry.path.clone()))
@@ -1758,28 +1824,54 @@ fn view_icon_card<'a>(
     let entry = &tab.entries[entry_idx];
     let meta = tab.display_meta(entry_idx);
     let is_selected = tab.selection.is_selected(&entry.path);
+    let is_dimmed = entry.is_hidden && app.config.dim_hidden_files;
+    let zoom = app.config.zoom_scale();
     let (w, h, preview_px, max_chars) = if large_thumb {
-        (162.0, 172.0, 116.0, 19)
+        (
+            (162.0 * zoom).round(),
+            (172.0 * zoom).round(),
+            (116.0 * zoom).round(),
+            (19.0 * zoom.sqrt()).round() as usize,
+        )
     } else {
-        (116.0, 108.0, 48.0, 14)
+        (
+            (116.0 * zoom).round(),
+            (108.0 * zoom).round(),
+            (48.0 * zoom).round(),
+            (14.0 * zoom.sqrt()).round() as usize,
+        )
     };
+    let broken_sym = entry.is_symlink
+        && entry.symlink_target.is_some()
+        && !entry.is_dir_target
+        && entry.kind == quickfm_core::EntryKind::Symlink
+        && entry.size == 0
+        && entry.mode.is_none();
 
     let graphic: Element<'a, Message> = if let Some(handle) = app.assets.thumbnail_for(&entry.path)
     {
-        with_access_charm(
+        with_entry_charms(
             image::Image::new(handle.clone())
                 .width(Length::Fixed(preview_px))
                 .height(Length::Fixed(preview_px))
+                .opacity(if is_dimmed { 0.56_f32 } else { 1.0_f32 })
                 .into(),
             entry.access,
+            entry.is_symlink,
+            broken_sym,
             preview_px,
         )
     } else {
-        render_entry_icon(
+        render_entry_icon_dimmed(
             &app.assets,
             entry,
             meta.map(|m| m.mime.as_str()),
-            if large_thumb { 64.0 } else { 44.0 },
+            if large_thumb {
+                (64.0 * zoom).round()
+            } else {
+                (44.0 * zoom).round()
+            },
+            is_dimmed,
         )
     };
 
@@ -1787,7 +1879,18 @@ fn view_icon_card<'a>(
         container(graphic)
             .center_x(Length::Fill)
             .center_y(Length::Fixed(preview_px)),
-        text(truncate_label(&entry.name, max_chars)).size(12),
+        text(truncate_label(&entry.name, max_chars))
+            .size((12.0 * zoom.sqrt()).clamp(10.0, 15.5))
+            .style(move |t: &Theme| {
+                let pal = UiPalette::from_theme(t);
+                text::Style {
+                    color: Some(if is_dimmed {
+                        with_alpha(pal.text_primary, 0.58)
+                    } else {
+                        pal.text_primary
+                    }),
+                }
+            }),
     ]
     .spacing(5)
     .align_x(Alignment::Center);
@@ -2049,7 +2152,38 @@ fn view_status_bar<'a>(app: &'a QuickFm, tab: &'a Tab) -> Element<'a, Message> {
     .spacing(10)
     .align_y(Alignment::Center);
 
+    if sel_count == 1
+        && let Some(sel_entry) = tab
+            .entries
+            .iter()
+            .find(|e| tab.selection.is_selected(&e.path))
+        && let Some(sym_target) = &sel_entry.symlink_target
+    {
+        bar = bar.push(
+            text(format!("→ {}", sym_target.display()))
+                .size(11.5)
+                .style(|t: &Theme| text::Style {
+                    color: Some(UiPalette::from_theme(t).accent),
+                }),
+        );
+    }
+
     bar = bar.push(space::horizontal());
+
+    if app.config.zoom_level != 0 {
+        bar = bar.push(
+            button(
+                text(format!(
+                    "{}%",
+                    quickfm_core::zoom_percent(app.config.zoom_level)
+                ))
+                .size(10.5),
+            )
+            .padding([1, 7])
+            .style(|t, s| ui_theme::icon_btn(t, s, true))
+            .on_press(Message::ZoomReset),
+        );
+    }
 
     if let Some(notice) = &app.status_notice {
         bar = bar.push(text(notice).size(11.5).style(|t: &Theme| text::Style {

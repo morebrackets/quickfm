@@ -27,11 +27,12 @@ pub use clipboard::{
     write_files_to_system_clipboard,
 };
 pub use config::{
-    AppConfig, FolderPreference, FolderPreferencesStore, KeymapMode, PaneSession, SessionState,
-    SidebarMode, SplitOrientation, TabSession, ViewMode, WorkspaceLayout, config_dir, config_path,
-    detect_terminal, folder_prefs_path, load_config, load_config_from, load_folder_prefs,
-    load_session, load_session_from, open_terminal_in, save_config, save_config_to,
-    save_folder_prefs, save_session, save_session_to, session_path, state_dir,
+    AppConfig, FolderPreference, FolderPreferencesStore, KeymapMode, MAX_ZOOM_LEVEL,
+    MIN_ZOOM_LEVEL, PaneSession, SessionState, SidebarMode, SplitOrientation, TabSession, ViewMode,
+    WorkspaceLayout, config_dir, config_path, detect_terminal, folder_prefs_path, load_config,
+    load_config_from, load_folder_prefs, load_session, load_session_from, open_terminal_in,
+    save_config, save_config_to, save_folder_prefs, save_session, save_session_to, session_path,
+    state_dir, zoom_factor, zoom_percent,
 };
 pub use entry::{
     AccessLevel, EntryKind, FileEntry, SortColumn, SortOrder, SortSpec, format_unix_mode,

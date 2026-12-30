@@ -178,6 +178,8 @@ pub struct SortSpec {
     pub order: SortOrder,
     pub dirs_first: bool,
     pub natural: bool,
+    #[serde(default)]
+    pub hidden_last: bool,
 }
 
 impl Default for SortSpec {
@@ -187,6 +189,7 @@ impl Default for SortSpec {
             order: SortOrder::Ascending,
             dirs_first: true,
             natural: true,
+            hidden_last: false,
         }
     }
 }
@@ -219,6 +222,14 @@ pub fn sort_entries(entries: &mut [FileEntry], spec: SortSpec) {
             match (a.is_directory(), b.is_directory()) {
                 (true, false) => return Ordering::Less,
                 (false, true) => return Ordering::Greater,
+                _ => {}
+            }
+        }
+
+        if spec.hidden_last {
+            match (a.is_hidden, b.is_hidden) {
+                (false, true) => return Ordering::Less,
+                (true, false) => return Ordering::Greater,
                 _ => {}
             }
         }
@@ -317,11 +328,33 @@ mod tests {
                 order: SortOrder::Descending,
                 dirs_first: true,
                 natural: true,
+                hidden_last: false,
             },
         );
 
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["folder", "big.bin", "small.bin"]);
+    }
+
+    #[test]
+    fn sorts_hidden_files_last_when_enabled() {
+        let mut entries = vec![
+            make_entry(".bashrc", false, 10, 10),
+            make_entry("alpha.txt", false, 10, 10),
+            make_entry(".config", true, 0, 10),
+            make_entry("docs", true, 0, 10),
+        ];
+
+        sort_entries(
+            &mut entries,
+            SortSpec {
+                hidden_last: true,
+                ..SortSpec::default()
+            },
+        );
+
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["docs", ".config", "alpha.txt", ".bashrc"]);
     }
 
     #[test]
